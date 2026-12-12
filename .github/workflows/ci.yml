@@ -28,22 +28,52 @@ jobs:
     # A pull request or a merge to main that changes only prose (top-level *.md, docs/, LICENSE, issue templates) takes no macOS runner: `test`
     # is then skipped, which a required check counts as passed (suite#170). Anything else, a Release PR's manifest included, runs.
     name: Build inputs changed
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    # A pull request or a push to main; a run started by hand is never classified, so it always tests.
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read   # the label read below
+      issues: read
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      github: ${{ steps.runner.outputs.github }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 2
       - id: diff
+        # NON-CODE (suite rule of 12 Dec 2026): prose and repository settings take no macOS runner; an AI review is their
+        # gate. The README is code (`test` compiles its program). The licence and settings files count only while no test,
+        # tool or source names them. Workflows count as code.
         run: |
-          git diff --name-only HEAD^1 HEAD | tee changed.txt
-          if grep -vE '^([^/]+\.md|docs/.*|LICENSE|\.github/ISSUE_TEMPLATE/.*)$' changed.txt | grep -q .; then
-            echo code=true >> "$GITHUB_OUTPUT"
-          else
-            echo code=false >> "$GITHUB_OUTPUT"
-          fi
+          set -euo pipefail
+          files=$(git diff --name-only --no-renames HEAD^1 HEAD)   # on its own line: a failure fails the step, and `test` runs
+          code=false
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            if [[ "$f" == README.md ]]; then
+              echo "code: $f (the consumer check compiles its program)"; code=true
+            elif [[ "$f" =~ ^([^/]+\.md|docs/.*|\.github/ISSUE_TEMPLATE/.*)$ ]]; then
+              echo "non-code: $f"
+            elif [[ "$f" =~ ^(LICENSE|NOTICE|CITATION\.cff|\.gitignore|\.github/pull_request_template\.md|\.github/dependabot\.yml)$ ]] \
+              && ! git grep -q -F "$f" -- Tests tools Sources Package.swift; then
+              echo "non-code: $f"
+            else
+              echo "code: $f"; code=true
+            fi
+          done <<< "$files"
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+      # The pull request's labels as they are now: `github-runner` sends `test` to GitHub's macos-26 (the Mac off; suite
+      # rule of 9 Dec 2026), also on a re-run of all jobs of a run that started before the label
+      # was put on (a re-run of the failed jobs alone keeps this job's old answer).
+      - id: runner
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          labels=$(gh api "repos/$GITHUB_REPOSITORY/issues/${{ github.event.pull_request.number }}/labels" --jq '.[].name' || true)
+          if grep -qx 'github-runner' <<< "$labels"; then echo github=true >> "$GITHUB_OUTPUT"; fi
 
   test:
     # On the pull request, on the push to main after the merge (so main cannot go red unnoticed), on a tag and by hand;
@@ -52,7 +82,8 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     # The org's Mac runners while MACEM_MAC_RUNNER is set (never for a fork PR): either one while MACEM_KIT_RUNNER is set
     # too (EMSuite tools/ci-runner/README.md), else the first; else GitHub's macos-26.
-    runs-on: ${{ !github.event.pull_request.head.repo.fork && vars.MACEM_MAC_RUNNER && (vars.MACEM_KIT_RUNNER && fromJSON(vars.MACEM_KIT_RUNNER) || fromJSON(vars.MACEM_MAC_RUNNER)) || 'macos-26' }}
+    # A run started by hand, and a pull request labelled `github-runner`, take GitHub's runner (the Mac off).
+    runs-on: ${{ github.event_name != 'workflow_dispatch' && !github.event.pull_request.head.repo.fork && !contains(github.event.pull_request.labels.*.name, 'github-runner') && needs.changes.outputs.github != 'true' && vars.MACEM_MAC_RUNNER && (vars.MACEM_KIT_RUNNER && fromJSON(vars.MACEM_KIT_RUNNER) || fromJSON(vars.MACEM_MAC_RUNNER)) || 'macos-26' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
