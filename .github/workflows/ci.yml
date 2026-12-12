@@ -44,15 +44,19 @@ jobs:
           fetch-depth: 2
       - id: diff
         # NON-CODE (suite rule of 12 Dec 2026): prose and repository settings take no macOS runner; an AI review is their
-        # gate. A file counts only while no test, tool or source names it (the README, which `test` compiles, is code).
-        # Workflows count as code.
+        # gate. The README is code (`test` compiles its program). The licence and settings files count only while no test,
+        # tool or source names them. Workflows count as code.
         run: |
           set -euo pipefail
           files=$(git diff --name-only --no-renames HEAD^1 HEAD)   # on its own line: a failure fails the step, and `test` runs
           code=false
           while IFS= read -r f; do
             [ -n "$f" ] || continue
-            if [[ "$f" =~ ^([^/]+\.md|docs/.*|LICENSE|NOTICE|CITATION\.cff|\.gitignore|\.github/ISSUE_TEMPLATE/.*|\.github/pull_request_template\.md|\.github/dependabot\.yml)$ ]] \
+            if [[ "$f" == README.md ]]; then
+              echo "code: $f (the consumer check compiles its program)"; code=true
+            elif [[ "$f" =~ ^([^/]+\.md|docs/.*|\.github/ISSUE_TEMPLATE/.*)$ ]]; then
+              echo "non-code: $f"
+            elif [[ "$f" =~ ^(LICENSE|NOTICE|CITATION\.cff|\.gitignore|\.github/pull_request_template\.md|\.github/dependabot\.yml)$ ]] \
               && ! git grep -q -F "$f" -- Tests tools Sources Package.swift; then
               echo "non-code: $f"
             else
