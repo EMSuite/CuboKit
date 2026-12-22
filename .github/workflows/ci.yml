@@ -83,7 +83,8 @@ jobs:
     # The org's Mac runners while MACEM_MAC_RUNNER is set (never for a fork PR): either one while MACEM_KIT_RUNNER is set
     # too (EMSuite tools/ci-runner/README.md), else the first; else GitHub's macos-26.
     # A run started by hand, and a pull request labelled `github-runner`, take GitHub's runner (the Mac off).
-    runs-on: ${{ github.event_name != 'workflow_dispatch' && !github.event.pull_request.head.repo.fork && !contains(github.event.pull_request.labels.*.name, 'github-runner') && needs.changes.outputs.github != 'true' && vars.MACEM_MAC_RUNNER && (vars.MACEM_KIT_RUNNER && fromJSON(vars.MACEM_KIT_RUNNER) || fromJSON(vars.MACEM_MAC_RUNNER)) || 'macos-26' }}
+    # Dependabot's pull requests stay off the Mac: they run an action nobody here has read yet (EMSuite#203).
+    runs-on: ${{ github.event_name != 'workflow_dispatch' && !github.event.pull_request.head.repo.fork && github.event.pull_request.user.login != 'dependabot[bot]' && !contains(github.event.pull_request.labels.*.name, 'github-runner') && needs.changes.outputs.github != 'true' && vars.MACEM_MAC_RUNNER && (vars.MACEM_KIT_RUNNER && fromJSON(vars.MACEM_KIT_RUNNER) || fromJSON(vars.MACEM_MAC_RUNNER)) || 'macos-26' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
