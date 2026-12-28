@@ -26,11 +26,18 @@ private func largeCube(nonFinite: Bool = true) throws -> MemoryCube {
     return try MemoryCube(shape: shape, values: v)
 }
 
+#if targetEnvironment(simulator)
+private let inSimulator = true
+#else
+private let inSimulator = false
+#endif
+
 private func bits(_ v: [Double]) -> [UInt64] { v.map(\.bitPattern) }
 
 @Suite(.serialized, .enabled(if: VirtualDiffraction.metalIsAvailable, "no Metal device on this machine"))
 struct MetalTileFeedTests {
-    @Test func aLargeMemoryCubeReachesTheGPUWithoutACopy() async throws {
+    @Test(.disabled(if: inSimulator, "the Simulator's Metal takes no buffer over an array's memory"))
+    func aLargeMemoryCubeReachesTheGPUWithoutACopy() async throws {
         let metal = try MetalReducers.context()
         let cube = try largeCube()
         #expect(cube.values.count * 4 >= TileFeed.noCopyMinimumBytes)
@@ -46,6 +53,7 @@ struct MetalTileFeedTests {
     @Test func otherSourcesAreStagedOrReadInPlace() async throws {
         let metal = try MetalReducers.context()
         let large = try largeCube()
+        #expect(try TileFeed(metal, large, tiling: .automatic).kind == (inSimulator ? .staging : .noCopy))
         let small = try MemoryCube(shape: try CubeShape(scanRows: 3, scanColumns: 2, detectorRows: 4, detectorColumns: 5),
                                    values: (0..<120).map(Float.init))
         #expect(try TileFeed(metal, small, tiling: .automatic).kind == .staging)
