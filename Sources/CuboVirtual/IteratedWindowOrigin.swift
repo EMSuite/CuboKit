@@ -21,7 +21,8 @@ public enum OriginEstimator: Sendable, Hashable {
     /// `(first + last) / 2`. Refinement: up to `passes` centres of mass on the previous centre, over the pixels within
     /// `max(radius · radiusScale, radius + minimumMargin)` of it (boundary included), intensities clamped at 0; a pass with
     /// no mass keeps the last centre and stops, a pass that moves the centre by under 1e-4 pixel stops after taking it.
-    /// Non-finite pixels read as the median of their finite 8 neighbours (0 when none).
+    /// Non-finite pixels read as the median of their finite 8 neighbours (0 when none). A pattern so bright that a Float32 sum
+    /// overflows (values near 1e38) has no origin: NaN for both coordinates.
     /// `seed` picks the coarse step (``IteratedWindowSeed``); the default is the block argmax described above.
     case iteratedWindow(passes: Int = 4, minimumMargin: Double = 1.5, binnedCoarse: Bool = true,
                         seed: IteratedWindowSeed = .brightestBlock)
@@ -159,6 +160,8 @@ enum IteratedWindow {
             }
             if !(sumI > 0) { break }
             let nc = sumIX / sumI, nr = sumIY / sumI
+            // Counts near the top of Float32 overflow a sum: no centre can be told, and Int(_:) of the next pass's window would trap.
+            if !nc.isFinite || !nr.isFinite { return (.nan, .nan) }
             let settled = abs(nc - cc) < 1e-4 && abs(nr - cr) < 1e-4
             cc = nc; cr = nr
             if settled { break }
@@ -194,8 +197,7 @@ extension OriginMeasurement {
         switch estimator {
         case .py4DSTEM:
             guard path == .cpu else { throw CuboVirtualError.unsupportedOnMetal("The py4DSTEM origin estimator") }
-            let (map, _) = try await measure(of: source, radius: radius, radiusScale: radiusScale, tiling: tiling)
-            progress?(1)
+            let (map, _) = try await measure(of: source, radius: radius, radiusScale: radiusScale, tiling: tiling, progress: progress)
             return map
         case .iteratedWindow(let passes, let minimumMargin, let binnedCoarse, let seed):
             guard passes >= 0, passes <= 1000 else { throw CuboVirtualError.invalidInput("the pass count must be from 0 to 1000 (got \(passes))") }
@@ -234,7 +236,7 @@ extension OriginMeasurement {
                 for k in found.indices { rows[first + k] = Double(found[k].0); cols[first + k] = Double(found[k].1) }
                 progress?(Double(range.upperBound) / Double(shape.scanRows))
             }
-            let img = { (v: [Double]) in ScanImage(scanRows: shape.scanRows, scanColumns: shape.scanColumns, values: v, path: path) }
+            let img = { (v: [Double]) in ScanImage(uncheckedRows: shape.scanRows, columns: shape.scanColumns, values: v, path: path) }
             return try OriginMap(row: img(rows), column: img(cols))
         }
     }

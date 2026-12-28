@@ -29,7 +29,7 @@ public struct ProbeRingHint: Sendable, Equatable {
         guard qy > 0, qx > 0, meanPattern.values.count == qy * qx else { return nil }
         let v = meanPattern.values
         guard v.contains(where: { $0.isFinite && $0 > 0 }) else { return nil }
-        let cleaned = DetectorImage(detectorRows: qy, detectorColumns: qx, values: v.map { $0.isFinite ? $0 : 0 }, path: .cpu)
+        let cleaned = DetectorImage(uncheckedRows: qy, columns: qx, values: v.map { $0.isFinite ? $0 : 0 }, path: .cpu)
         guard let probe = try? ProbeSize.estimate(cleaned) else { return nil }
         let bins = Int(Double(qx * qx + qy * qy).squareRoot()) + 2
         var sum = [Double](repeating: 0, count: bins)

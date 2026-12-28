@@ -18,9 +18,19 @@ public enum FriedelOrigin {
     /// The Friedel origin of every pattern. `mask` (detector-sized, row-major) is true in the pattern and false under a
     /// beamstop (the negation of `BeamstopMask.make`'s result); `upsampleFactor` 1 (none) or above 2 (py4DSTEM asserts
     /// > 2 when upsampling); `maximumUpsampleFactor` bounds it (1024 by default, at most 4096; the n × n upsampled patch
-    /// grows as 2.25 u²).
+    /// grows as 2.25 u²). `progress` receives the fraction of scan rows done after each tile, ending at 1; `isCancelled` is asked
+    /// before each tile and throws `CancellationError` (as does a cancelled task).
     public static func measure(of source: some CubeSource, mask: [Bool]? = nil, upsampleFactor: Int = 1,
-                               maximumUpsampleFactor: Int = 1024, tiling: ScanTiling = .automatic) async throws -> OriginMap {
+                               maximumUpsampleFactor: Int = 1024, tiling: ScanTiling = .automatic,
+                               progress: (@Sendable (Double) -> Void)? = nil,
+                               isCancelled: (@Sendable () -> Bool)? = nil) async throws -> OriginMap {
+        try await withInterruption(isCancelled) {
+            try await measured(source, mask, upsampleFactor, maximumUpsampleFactor, tiling, progress)
+        }
+    }
+
+    private static func measured(_ source: some CubeSource, _ mask: [Bool]?, _ upsampleFactor: Int, _ maximumUpsampleFactor: Int,
+                                 _ tiling: ScanTiling, _ progress: (@Sendable (Double) -> Void)?) async throws -> OriginMap {
         let shape = source.shape
         let plan = try Plan(rows: shape.detectorRows, columns: shape.detectorColumns, mask: mask, upsampleFactor: upsampleFactor,
                             maximumUpsampleFactor: maximumUpsampleFactor)
@@ -33,8 +43,9 @@ public enum FriedelOrigin {
             let count = tile.positionCount, values = tile.values
             let found = parallelMap(count) { k in plan.origin((0..<n).map { Double(values[k * n + $0]) }) }
             for k in 0..<count { rows[first + k] = found[k].0; cols[first + k] = found[k].1 }
+            progress?(Double(range.upperBound) / Double(shape.scanRows))
         }
-        let img = { (v: [Double]) in ScanImage(scanRows: shape.scanRows, scanColumns: shape.scanColumns, values: v, path: .cpu) }
+        let img = { (v: [Double]) in ScanImage(uncheckedRows: shape.scanRows, columns: shape.scanColumns, values: v, path: .cpu) }
         return try OriginMap(row: img(rows), column: img(cols))
     }
 

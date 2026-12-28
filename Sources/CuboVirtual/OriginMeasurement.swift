@@ -21,6 +21,10 @@ public struct OriginMap: Sendable, Equatable {
         guard row.scanRows == column.scanRows, row.scanColumns == column.scanColumns else {
             throw CuboVirtualError.originMapMismatch("the row and column maps differ in shape")
         }
+        self.init(uncheckedRow: row, column: column)
+    }
+
+    private init(uncheckedRow row: ScanImage, column: ScanImage) {
         self.row = row
         self.column = column
         meanRow = NumPySum.mean(row.values)
@@ -32,33 +36,50 @@ public struct OriginMap: Sendable, Equatable {
     public func replacingNaNWithMean() -> OriginMap {
         func filled(_ m: ScanImage) -> ScanImage {
             let fill = NumPySum.mean(m.values.filter { !$0.isNaN })
-            return ScanImage(scanRows: m.scanRows, scanColumns: m.scanColumns, values: m.values.map { $0.isNaN ? fill : $0 },
+            return ScanImage(uncheckedRows: m.scanRows, columns: m.scanColumns, values: m.values.map { $0.isNaN ? fill : $0 },
                              path: m.path)
         }
-        return try! OriginMap(row: filled(row), column: filled(column))   // same shapes: cannot throw
+        return OriginMap(uncheckedRow: filled(row), column: filled(column))   // the shapes of this map
     }
 }
 
 public enum OriginMeasurement {
     /// py4DSTEM's get_origin: `radius` defaults to the probe size of the maximum pattern (py4DSTEM's `dp_max` default).
+    ///
+    /// `progress` receives the fraction of scan rows done after each tile, ending at 1 (without a `radius` the pass for the
+    /// maximum pattern counts as the first tenth); `isCancelled` is asked before each pattern and throws `CancellationError` (as
+    /// does a cancelled task).
     public static func measure(of source: some CubeSource, radius: Double? = nil, radiusScale: Double = 1.2,
-                               tiling: ScanTiling = .automatic) async throws -> (origins: OriginMap, radius: Double) {
-        try await measure(of: source, radius: radius, radiusScale: radiusScale, scanMask: nil, tiling: tiling)
+                               tiling: ScanTiling = .automatic, progress: (@Sendable (Double) -> Void)? = nil,
+                               isCancelled: (@Sendable () -> Bool)? = nil) async throws -> (origins: OriginMap, radius: Double) {
+        try await measure(of: source, radius: radius, radiusScale: radiusScale, scanMask: nil, tiling: tiling,
+                          progress: progress, isCancelled: isCancelled)
     }
 
     /// get_origin with its scan `mask` and `fast_center`: origins only where `scanMask` is true
     /// (row-major over the scan), NaN elsewhere; with `fastCenter` the filtered argmax itself, no centre of mass. The radius
-    /// default is the probe size of the whole cube's maximum pattern, as py4DSTEM's.
+    /// default is the probe size of the whole cube's maximum pattern, as py4DSTEM's. `progress` and `isCancelled` as in
+    /// ``measure(of:radius:radiusScale:tiling:progress:isCancelled:)``.
     public static func measure(of source: some CubeSource, radius: Double? = nil, radiusScale: Double = 1.2,
                                scanMask: [Bool]?, fastCenter: Bool = false,
-                               tiling: ScanTiling = .automatic) async throws -> (origins: OriginMap, radius: Double) {
+                               tiling: ScanTiling = .automatic, progress: (@Sendable (Double) -> Void)? = nil,
+                               isCancelled: (@Sendable () -> Bool)? = nil) async throws -> (origins: OriginMap, radius: Double) {
+        try await withInterruption(isCancelled) {
+            try await measured(source, radius, radiusScale, scanMask, fastCenter, tiling, progress)
+        }
+    }
+
+    private static func measured(_ source: some CubeSource, _ radius: Double?, _ radiusScale: Double, _ scanMask: [Bool]?,
+                                 _ fastCenter: Bool, _ tiling: ScanTiling, _ progress: (@Sendable (Double) -> Void)?)
+        async throws -> (origins: OriginMap, radius: Double) {
         let shape = source.shape
         if let scanMask, scanMask.count != shape.scanCount {
             throw CuboVirtualError.maskLengthMismatch(expected: shape.scanCount, received: scanMask.count)
         }
         let r: Double
         if let radius { r = radius } else {
-            let max = try await VirtualDiffraction.max(of: source, tiling: tiling)
+            let tenth: (@Sendable (Double) -> Void)? = if let progress { { progress($0 / 10) } } else { nil }
+            let max = try await VirtualDiffraction.max(of: source, tiling: tiling, progress: tenth)
             r = try ProbeSize.estimate(max).radius
         }
         guard radiusScale > 0, radiusScale.isFinite else { throw CuboVirtualError.invalidRadius(radiusScale) }
@@ -66,11 +87,13 @@ public enum OriginMeasurement {
         let filter = try GaussianFilter(sigma: r)
         var rows = [Double](repeating: 0, count: shape.scanCount), cols = rows
         let limit = r * radiusScale
+        let start = radius == nil ? 0.1 : 0.0
         for range in try tiling.ranges(for: shape) {
             try checkInterrupted()
             let tile = try await source.readScanTile(rows: range)
             let first = range.lowerBound * shape.scanColumns
             for k in 0..<tile.positionCount {
+                try checkInterrupted()
                 if let scanMask, !scanMask[first + k] { rows[first + k] = .nan; cols[first + k] = .nan; continue }
                 let p = (0..<n).map { Double(tile.values[k * n + $0]) }
                 let g = filter.apply(p, rows: qy, columns: qx)
@@ -88,8 +111,10 @@ public enum OriginMeasurement {
                 rows[first + k] = mr.value / s.value
                 cols[first + k] = mc.value / s.value
             }
+            let done = Double(range.upperBound) / Double(shape.scanRows)
+            progress?(range.upperBound == shape.scanRows ? 1 : start + (1 - start) * done)
         }
-        let img = { (v: [Double]) in ScanImage(scanRows: shape.scanRows, scanColumns: shape.scanColumns, values: v, path: .cpu) }
+        let img = { (v: [Double]) in ScanImage(uncheckedRows: shape.scanRows, columns: shape.scanColumns, values: v, path: .cpu) }
         return (try OriginMap(row: img(rows), column: img(cols)), r)
     }
 }

@@ -45,7 +45,7 @@ public struct ScanField: Sendable, Equatable, Codable {
 
     /// One value per scan position, row-major; the count must be `scanRows * scanColumns`.
     public init(scanRows: Int, scanColumns: Int, values: [Double]) throws {
-        guard scanRows > 0, scanColumns > 0, values.count == scanRows * scanColumns else {
+        guard scanRows > 0, scanColumns > 0, fills(values.count, rows: scanRows, columns: scanColumns) else {
             throw CalibrationError.invalidField("\(values.count) values for a \(scanRows) x \(scanColumns) scan")
         }
         self.scanRows = scanRows; self.scanColumns = scanColumns; self.values = values

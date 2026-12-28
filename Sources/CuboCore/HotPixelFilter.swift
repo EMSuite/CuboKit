@@ -16,8 +16,17 @@ public enum HotPixelFilter {
     /// In every frame, replaces masked pixels in row-major order by their clipped 3×3
     /// median, in place: later medians see earlier replacements.
     /// The Float32 accumulation is intentional: a Double mean can change threshold masks.
-    public static func filter(_ cube: MemoryCube, threshold: Double,
-                              comparisonIndex: Int = 1) throws -> Result {
+    /// `isCancelled` is polled before every scan row of both passes and throws `CancellationError`, as does a cancelled task;
+    /// `progress` receives the fraction done, the mean and the replacement counting one half each.
+    public static func filter(_ cube: MemoryCube, threshold: Double, comparisonIndex: Int = 1,
+                              isCancelled: (@Sendable () -> Bool)? = nil,
+                              progress: (@Sendable (Double) -> Void)? = nil) throws -> Result {
+        func poll(_ row: Int, _ pass: Double) throws {
+            try Task.checkCancellation()
+            if isCancelled?() == true { throw CancellationError() }
+            if row > 0 { progress?((pass + Double(row) / Double(cube.shape.scanRows)) / 2) }
+        }
+        try poll(0, 0)
         let shape = cube.shape, n = shape.detectorCount
         // One Float32 array for the whole filter: the cube's own when it is held as Float32 (copied on the first write
         // below), else one conversion of its stored elements, written in place (CuboKit#90).
@@ -30,6 +39,7 @@ public enum HotPixelFilter {
             mean[0] = 0 + pairwise(values,start:0,count:shape.scanCount)
         } else {
             for scan in 0..<shape.scanCount {
+                if scan % shape.scanColumns == 0 { try poll(scan / shape.scanColumns, 0) }
                 for k in 0..<n { mean[k] += values[scan*n+k] }
             }
         }
@@ -38,10 +48,15 @@ public enum HotPixelFilter {
         let mask = try mask(mean:mean,rows:shape.detectorRows,columns:shape.detectorColumns,
                             threshold:threshold,comparisonIndex:comparisonIndex)
         let replacer = try Replacer(rows:shape.detectorRows,columns:shape.detectorColumns,mask:mask)
-        values.withUnsafeMutableBufferPointer { buffer in
-            for scan in 0..<shape.scanCount { replacer.apply(to:buffer,base:scan*n) }
+        try values.withUnsafeMutableBufferPointer { buffer in
+            for scan in 0..<shape.scanCount {
+                if scan % shape.scanColumns == 0 { try poll(scan / shape.scanColumns, 1) }
+                try replacer.apply(to:buffer,base:scan*n)
+            }
         }
-        return try Result(cube:MemoryCube(shape:shape,values:values),mean:mean,mask:mask)
+        let result = try Result(cube:MemoryCube(shape:shape,values:values),mean:mean,mask:mask)
+        progress?(1)
+        return result
     }
 
     /// Classifies a supplied Float32 mean pattern with the same wrapped 21-pixel footprint.
@@ -100,7 +115,7 @@ public enum HotPixelFilter {
                                  validatingFinite: Bool = true) throws {
         guard base >= 0, base <= pixels.count - plan.rows * plan.columns else { throw HotPixelFilterError.invalidInput }
         if validatingFinite, !plan.readsOnlyFinite(pixels, base: base) { throw HotPixelFilterError.invalidInput }
-        plan.apply(to: pixels, base: base)
+        try plan.apply(to: pixels, base: base)
     }
 
     /// A reusable replacement plan for one mask: the clipped 3×3 neighbour indices of every
@@ -142,9 +157,10 @@ public enum HotPixelFilter {
         }
 
         /// Replaces the masked pixels of the `rows*columns` frame starting at `base`, in place.
-        /// The caller guarantees finite values and that the frame lies inside the buffer.
-        public func apply(to pixels: UnsafeMutableBufferPointer<Float>, base: Int = 0) {
-            precondition(base >= 0 && base+rows*columns <= pixels.count)
+        /// The caller guarantees finite values. Throws `HotPixelFilterError.invalidInput`, before anything is written, for a frame
+        /// that does not lie inside the buffer.
+        public func apply(to pixels: UnsafeMutableBufferPointer<Float>, base: Int = 0) throws {
+            guard base >= 0, base <= pixels.count - rows*columns else { throw HotPixelFilterError.invalidInput }
             guard let data = pixels.baseAddress else { return }
             let frame = data+base
             withUnsafeTemporaryAllocation(of:Float.self,capacity:9) { window in
@@ -158,8 +174,8 @@ public enum HotPixelFilter {
         }
 
         /// Array convenience for `apply(to:base:)`; `base` is checked against the array.
-        public func apply(to pixels: inout [Float], base: Int = 0) {
-            pixels.withUnsafeMutableBufferPointer { apply(to:$0,base:base) }
+        public func apply(to pixels: inout [Float], base: Int = 0) throws {
+            try pixels.withUnsafeMutableBufferPointer { try apply(to:$0,base:base) }
         }
     }
     @inline(__always)

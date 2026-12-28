@@ -34,7 +34,7 @@ public enum OriginFit {
         guard rankTolerance >= 0, rankTolerance.isFinite else {
             throw OriginFitError.invalidMap("the rank tolerance must be finite and not negative (\(rankTolerance))")
         }
-        guard rows > 0, columns > 0, values.count == rows * columns else {
+        guard rows > 0, columns > 0, fills(values.count, rows: rows, columns: columns) else {
             throw OriginFitError.invalidMap("\(values.count) values for \(rows) × \(columns)")
         }
         if let dataMask, dataMask.count != values.count {

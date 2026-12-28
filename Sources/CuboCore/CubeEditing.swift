@@ -20,6 +20,10 @@ public struct EditedCube: Sendable {
 }
 
 /// py4DSTEM's reshaping and pre-processing of a `DataCube`, on any ``CubeSource``.
+///
+/// Every edit that reads the cube takes `isCancelled`, polled before each tile (true throws `CancellationError`, as a cancelled
+/// task does), and `progress`, the fraction of scan rows done after each tile; ``setScanShape(of:rows:columns:calibration:)`` has
+/// nothing to report beyond the loading. A result larger than the machine's memory throws ``MemoryCapExceeded``.
 public enum CubeEditing {
 
     // MARK: shape
@@ -29,7 +33,7 @@ public enum CubeEditing {
     public static func setScanShape(of source: some CubeSource, rows: Int, columns: Int,
                                     calibration: Calibration = Calibration()) async throws -> EditedCube {
         let s = source.shape
-        guard rows > 0, columns > 0, rows * columns == s.scanCount else { throw CuboError.invalidShape([rows, columns]) }
+        guard rows > 0, columns > 0, fills(s.scanCount, rows: rows, columns: columns) else { throw CuboError.invalidShape([rows, columns]) }
         let shape = try CubeShape(scanRows: rows, scanColumns: columns, detectorRows: s.detectorRows, detectorColumns: s.detectorColumns)
         // The same elements under a new shape: a MemoryCube is shared as it is, any other source is loaded once (in its stored
         // type when it hands one out).
@@ -40,51 +44,68 @@ public enum CubeEditing {
 
     /// `swap_RQ`: the first two axes and the last two trade places, so a `(R, R, Q, Q)` cube becomes `(Q, Q, R, R)`.
     public static func swapScanAndDetector(of source: some CubeSource,
-                                           calibration: Calibration = Calibration()) async throws -> EditedCube {
+                                           calibration: Calibration = Calibration(),
+                                           isCancelled: (@Sendable () -> Bool)? = nil,
+                                           progress: (@Sendable (Double) -> Void)? = nil) async throws -> EditedCube {
         let s = source.shape
         let out = try CubeShape(scanRows: s.detectorRows, scanColumns: s.detectorColumns, detectorRows: s.scanRows, detectorColumns: s.scanColumns)
-        var o = [Float](repeating: 0, count: s.elementCount)
+        try requireMemory(for: out)
         let dc = s.detectorCount
         // Read tile by tile into the output: the result and one tile in memory, not a second copy of the cube.
-        for range in try ScanTiling.automatic.ranges(for: s) {
-            try Task.checkCancellation()
-            let first = range.lowerBound * s.scanColumns
-            try await withScanRows(of: source, rows: range) { v in
-                for k in 0..<(range.count * s.scanColumns) { for q in 0..<dc {
-                    o[q * s.scanCount + (first + k)] = v[k * dc + q]
-                } }
+        let o = try await withInterruption(isCancelled) {
+            var o = [Float](repeating: 0, count: s.elementCount)
+            for range in try ScanTiling.automatic.ranges(for: s) {
+                try checkInterrupted()
+                let first = range.lowerBound * s.scanColumns
+                try await withScanRows(of: source, rows: range) { v in
+                    for k in 0..<(range.count * s.scanColumns) { for q in 0..<dc {
+                        o[q * s.scanCount + (first + k)] = v[k * dc + q]
+                    } }
+                }
+                progress?(Double(range.upperBound) / Double(s.scanRows))
             }
+            return o
         }
         return EditedCube(cube: try MemoryCube(shape: out, values: o), calibration: calibration)
     }
 
     /// `swap_Rxy`: scan rows and scan columns trade places.
     public static func swapScanAxes(of source: some CubeSource,
-                                    calibration: Calibration = Calibration()) async throws -> EditedCube {
+                                    calibration: Calibration = Calibration(),
+                                    isCancelled: (@Sendable () -> Bool)? = nil,
+                                    progress: (@Sendable (Double) -> Void)? = nil) async throws -> EditedCube {
         let s = source.shape
         let out = try CubeShape(scanRows: s.scanColumns, scanColumns: s.scanRows, detectorRows: s.detectorRows, detectorColumns: s.detectorColumns)
-        var o = [Float](repeating: 0, count: s.elementCount)
+        try requireMemory(for: out)
         let dc = s.detectorCount
-        for range in try ScanTiling.automatic.ranges(for: s) {
-            try Task.checkCancellation()
-            try await withScanRows(of: source, rows: range) { v in
-                o.withUnsafeMutableBufferPointer { target in
-                    for r in range { for c in 0..<s.scanColumns {
-                        let from = ((r - range.lowerBound) * s.scanColumns + c) * dc, to = (c * s.scanRows + r) * dc
-                        (target.baseAddress! + to).update(from: v + from, count: dc)
-                    } }
+        let o = try await withInterruption(isCancelled) {
+            var o = [Float](repeating: 0, count: s.elementCount)
+            for range in try ScanTiling.automatic.ranges(for: s) {
+                try checkInterrupted()
+                try await withScanRows(of: source, rows: range) { v in
+                    o.withUnsafeMutableBufferPointer { target in
+                        for r in range { for c in 0..<s.scanColumns {
+                            let from = ((r - range.lowerBound) * s.scanColumns + c) * dc, to = (c * s.scanRows + r) * dc
+                            (target.baseAddress! + to).update(from: v + from, count: dc)
+                        } }
+                    }
                 }
+                progress?(Double(range.upperBound) / Double(s.scanRows))
             }
+            return o
         }
         return EditedCube(cube: try MemoryCube(shape: out, values: o), calibration: calibration)
     }
 
     /// `swap_Qxy`: detector rows and detector columns trade places in every pattern.
     public static func swapDetectorAxes(of source: some CubeSource,
-                                        calibration: Calibration = Calibration()) async throws -> EditedCube {
+                                        calibration: Calibration = Calibration(),
+                                        isCancelled: (@Sendable () -> Bool)? = nil,
+                                        progress: (@Sendable (Double) -> Void)? = nil) async throws -> EditedCube {
         let s = source.shape
         let out = try CubeShape(scanRows: s.scanRows, scanColumns: s.scanColumns, detectorRows: s.detectorColumns, detectorColumns: s.detectorRows)
-        return try await perPattern(source, outShape: out, calibration: calibration) { p in
+        try requireMemory(for: out)
+        return try await perPattern(source, outShape: out, calibration: calibration, isCancelled, progress) { p in
             var o = [Float](repeating: 0, count: p.count)
             for r in 0..<s.detectorRows { for c in 0..<s.detectorColumns { o[c * s.detectorRows + r] = p[r * s.detectorColumns + c] } }
             return o
@@ -96,46 +117,60 @@ public enum CubeEditing {
     /// `bin_R(N)`: sums of `N x N` blocks of scan positions after trimming the scan to a multiple of `N` off the END of each
     /// axis; the R pixel size multiplies by `N`. `N = 1` returns the cube. Throws when `N` leaves no scan position.
     public static func binScan(of source: some CubeSource, by factor: Int,
-                               calibration: Calibration = Calibration()) async throws -> EditedCube {
+                               calibration: Calibration = Calibration(),
+                               isCancelled: (@Sendable () -> Bool)? = nil,
+                               progress: (@Sendable (Double) -> Void)? = nil) async throws -> EditedCube {
         let s = source.shape
         guard factor >= 1 else { throw CuboError.invalidView("the bin factor \(factor) is below 1") }
         let outRows = s.scanRows / factor, outColumns = s.scanColumns / factor
         guard outRows > 0, outColumns > 0 else { throw CuboError.invalidView("binning a \(s.scanRows) x \(s.scanColumns) scan by \(factor) leaves nothing") }
         let out = try CubeShape(scanRows: outRows, scanColumns: outColumns, detectorRows: s.detectorRows, detectorColumns: s.detectorColumns)
+        try requireMemory(for: out)
         let dc = s.detectorCount
         // Sums of Double in block order, rounded once; several output rows per read, the output positions on every core.
-        var o = [Float](repeating: 0, count: out.elementCount)
         let chunkRows = max(1, min(outRows, (32 << 20) / max(1, factor * s.elementsPerScanRow * MemoryLayout<Float>.stride)))
-        var r = 0
-        while r < outRows {
-            try Task.checkCancellation()
-            let count = min(chunkRows, outRows - r)
-            let start = r
-            try await withScanRows(of: source, rows: (start * factor)..<((start + count) * factor)) { input in
-                o.withUnsafeMutableBufferPointer { target in
-                    binScanRows(input, scanColumns: s.scanColumns, detectorCount: dc, factor: factor, outRowCount: count,
-                                outColumns: outColumns, into: target.baseAddress! + start * outColumns * dc)
+        let o = try await withInterruption(isCancelled) {
+            var o = [Float](repeating: 0, count: out.elementCount)
+            var r = 0
+            while r < outRows {
+                try checkInterrupted()
+                let count = min(chunkRows, outRows - r)
+                let start = r
+                try await withScanRows(of: source, rows: (start * factor)..<((start + count) * factor)) { input in
+                    o.withUnsafeMutableBufferPointer { target in
+                        binScanRows(input, scanColumns: s.scanColumns, detectorCount: dc, factor: factor, outRowCount: count,
+                                    outColumns: outColumns, into: target.baseAddress! + start * outColumns * dc)
+                    }
                 }
+                r += count
+                progress?(Double(r) / Double(outRows))
             }
-            r += count
+            return o
         }
         return EditedCube(cube: try MemoryCube(shape: out, values: o), calibration: try calibration.afterBinningScan(by: factor))
     }
 
     /// `thin_R(N)`: every `N`-th scan position in both axes, `floor(R / N)` of them; the R pixel size multiplies by `N`.
     public static func thinScan(of source: some CubeSource, by factor: Int,
-                                calibration: Calibration = Calibration()) async throws -> EditedCube {
+                                calibration: Calibration = Calibration(),
+                                isCancelled: (@Sendable () -> Bool)? = nil,
+                                progress: (@Sendable (Double) -> Void)? = nil) async throws -> EditedCube {
         let s = source.shape
         guard factor >= 1 else { throw CuboError.invalidView("the thinning factor \(factor) is below 1") }
         let outRows = s.scanRows / factor, outColumns = s.scanColumns / factor
         guard outRows > 0, outColumns > 0 else { throw CuboError.invalidView("thinning a \(s.scanRows) x \(s.scanColumns) scan by \(factor) leaves nothing") }
         let out = try CubeShape(scanRows: outRows, scanColumns: outColumns, detectorRows: s.detectorRows, detectorColumns: s.detectorColumns)
+        try requireMemory(for: out)
         let dc = s.detectorCount
-        var o = [Float](); o.reserveCapacity(out.elementCount)
-        for r in 0..<outRows {
-            try Task.checkCancellation()
-            let tile = try await source.readScanTile(rows: (r * factor)..<(r * factor + 1)).values
-            for c in 0..<outColumns { o.append(contentsOf: tile[(c * factor * dc)..<((c * factor + 1) * dc)]) }
+        let o = try await withInterruption(isCancelled) {
+            var o = [Float](); o.reserveCapacity(out.elementCount)
+            for r in 0..<outRows {
+                try checkInterrupted()
+                let tile = try await source.readScanTile(rows: (r * factor)..<(r * factor + 1)).values
+                for c in 0..<outColumns { o.append(contentsOf: tile[(c * factor * dc)..<((c * factor + 1) * dc)]) }
+                progress?(Double(r + 1) / Double(outRows))
+            }
+            return o
         }
         return EditedCube(cube: try MemoryCube(shape: out, values: o), calibration: try calibration.afterThinningScan(by: factor))
     }
@@ -155,12 +190,15 @@ public enum CubeEditing {
     /// further from the first pixel: the caller that stores the origin shifts it by the leading pad, see
     /// ``padLeading(rows:columns:specification:)``).
     public static func padDetector(of source: some CubeSource, _ spec: PadSpecification,
-                                   calibration: Calibration = Calibration()) async throws -> EditedCube {
+                                   calibration: Calibration = Calibration(),
+                                   isCancelled: (@Sendable () -> Bool)? = nil,
+                                   progress: (@Sendable (Double) -> Void)? = nil) async throws -> EditedCube {
         let s = source.shape
         let (lr, tr, lc, tc) = try padWidths(rows: s.detectorRows, columns: s.detectorColumns, spec)
         let outRows = s.detectorRows + lr + tr, outColumns = s.detectorColumns + lc + tc
         let out = try CubeShape(scanRows: s.scanRows, scanColumns: s.scanColumns, detectorRows: outRows, detectorColumns: outColumns)
-        return try await perPattern(source, outShape: out, calibration: calibration) { p in
+        try requireMemory(for: out)
+        return try await perPattern(source, outShape: out, calibration: calibration, isCancelled, progress) { p in
             var o = [Float](repeating: 0, count: outRows * outColumns)
             for r in 0..<s.detectorRows {
                 let from = r * s.detectorColumns, to = (r + lr) * outColumns + lc
@@ -180,11 +218,17 @@ public enum CubeEditing {
         switch spec {
         case .factor(let fr, let fc):
             guard fr.isFinite, fc.isFinite, fr >= 1, fc >= 1 else { throw CuboError.invalidView("the pad factor must be at least 1") }
-            let pr = Int((Double(rows) * (fr - 1) / 2).rounded(.toNearestOrEven))
-            let pc = Int((Double(columns) * (fc - 1) / 2).rounded(.toNearestOrEven))
+            guard let pr = checkedInt((Double(rows) * (fr - 1) / 2).rounded(.toNearestOrEven)),
+                  let pc = checkedInt((Double(columns) * (fc - 1) / 2).rounded(.toNearestOrEven)),
+                  pr <= maximumExtent, pc <= maximumExtent else {
+                throw CuboError.invalidView("padding a \(rows) x \(columns) detector by \(fr) x \(fc) gives more than \(maximumExtent) pixels along an axis")
+            }
             return (pr, pr, pc, pc)
         case .outputSize(let r, let c):
             guard r >= rows, c >= columns else { throw CuboError.invalidView("the padded size \(r) x \(c) is smaller than the \(rows) x \(columns) detector") }
+            guard r <= maximumExtent, c <= maximumExtent else {
+                throw CuboError.invalidView("the padded size \(r) x \(c) has more than \(maximumExtent) pixels along an axis")
+            }
             let dr = r - rows, dc = c - columns
             return (dr / 2, dr / 2 + dr % 2, dc / 2, dc / 2 + dc % 2)
         }
@@ -202,24 +246,35 @@ public enum CubeEditing {
     /// `conserveSums` the result is divided by the product of the two factors as py4DSTEM does. The Q pixel size divides by the
     /// row factor.
     public static func resampleDetector(of source: some CubeSource, _ spec: ResampleSpecification, conserveSums: Bool = false,
-                                        calibration: Calibration = Calibration()) async throws -> EditedCube {
+                                        calibration: Calibration = Calibration(),
+                                        isCancelled: (@Sendable () -> Bool)? = nil,
+                                        progress: (@Sendable (Double) -> Void)? = nil) async throws -> EditedCube {
         let s = source.shape
         let outRows: Int, outColumns: Int, fr: Double, fc: Double
         switch spec {
         case .factor(let a, let b):
             guard a.isFinite, b.isFinite, a > 0, b > 0 else { throw CuboError.invalidView("the resampling factor must be positive") }
-            outRows = Int((Double(s.detectorRows) * a).rounded(.toNearestOrEven)); outColumns = Int((Double(s.detectorColumns) * b).rounded(.toNearestOrEven))
+            guard let r = checkedInt((Double(s.detectorRows) * a).rounded(.toNearestOrEven)),
+                  let c = checkedInt((Double(s.detectorColumns) * b).rounded(.toNearestOrEven)) else {
+                throw CuboError.invalidView("resampling a \(s.detectorRows) x \(s.detectorColumns) detector by \(a) x \(b) does not give a size")
+            }
+            outRows = r; outColumns = c
             fr = a; fc = b
         case .outputSize(let r, let c):
             outRows = r; outColumns = c
             fr = Double(r) / Double(s.detectorRows); fc = Double(c) / Double(s.detectorColumns)
         }
         guard outRows > 0, outColumns > 0 else { throw CuboError.invalidView("resampling leaves no detector pixel") }
+        guard outRows <= maximumExtent, outColumns <= maximumExtent else {
+            throw CuboError.invalidView("the resampled size \(outRows) x \(outColumns) has more than \(maximumExtent) pixels along an axis")
+        }
         let out = try CubeShape(scanRows: s.scanRows, scanColumns: s.scanColumns, detectorRows: outRows, detectorColumns: outColumns)
+        try requireMemory(for: out)
         let rowPlan = interpolation(inCount: s.detectorRows, outCount: outRows)
         let columnPlan = interpolation(inCount: s.detectorColumns, outCount: outColumns)
         let divisor = conserveSums ? fr * fc : 1
-        let edited = try await perPattern(source, outShape: out, calibration: try calibration.afterResamplingDetector(rowFactor: fr)) { p in
+        let edited = try await perPattern(source, outShape: out, calibration: try calibration.afterResamplingDetector(rowFactor: fr),
+                                          isCancelled, progress) { p in
             var o = [Float](repeating: 0, count: outRows * outColumns)
             for r in 0..<outRows {
                 let (r0, r1, wr) = rowPlan[r]
@@ -250,9 +305,12 @@ public enum CubeEditing {
     /// clipped to the detector and INCLUDING the pixel itself and the replacements made before it, as upstream. An even count
     /// takes the mean of the two middle values in Float32.
     public static func medianFilterMaskedPixels(of source: some CubeSource, mask: [Bool], kernelWidth: Int = 3,
-                                                calibration: Calibration = Calibration()) async throws -> EditedCube {
+                                                calibration: Calibration = Calibration(),
+                                                isCancelled: (@Sendable () -> Bool)? = nil,
+                                                progress: (@Sendable (Double) -> Void)? = nil) async throws -> EditedCube {
         let s = source.shape
         guard mask.count == s.detectorCount else { throw CuboError.valueCountMismatch(expected: s.detectorCount, received: mask.count) }
+        try requireMemory(for: s)
         guard kernelWidth >= 1 else { throw CuboError.invalidView("the median kernel width \(kernelWidth) is below 1") }
         // A window of width k reaches at most k/2 + 1 pixels past a pixel, so once k >= 2 * max(extent) + 1 every window is the
         // whole detector and a wider kernel gives the same result; clamping keeps `kernelWidth + 1` from overflowing.
@@ -264,34 +322,53 @@ public enum CubeEditing {
             windows.append((r, c, max(0, r - widthMin), min(s.detectorRows, r + widthMax), max(0, c - widthMin), min(s.detectorColumns, c + widthMax)))
         } }
         let medianWindows = windows.map { MedianWindow(row: $0.0, column: $0.1, rowStart: $0.2, rowEnd: $0.3, columnStart: $0.4, columnEnd: $0.5) }
-        var all = [Float](repeating: 0, count: s.elementCount)
-        for range in try ScanTiling.automatic.ranges(for: s) {
-            try Task.checkCancellation()
-            let first = range.lowerBound * s.elementsPerScanRow
-            try await withScanRows(of: source, rows: range) { input in
-                all.withUnsafeMutableBufferPointer { target in
-                    medianFilterPatterns(input, positionCount: range.count * s.scanColumns, detectorRows: s.detectorRows,
-                                         detectorColumns: s.detectorColumns, windows: medianWindows, into: target.baseAddress! + first)
+        let all = try await withInterruption(isCancelled) {
+            var all = [Float](repeating: 0, count: s.elementCount)
+            for range in try ScanTiling.automatic.ranges(for: s) {
+                try checkInterrupted()
+                let first = range.lowerBound * s.elementsPerScanRow
+                try await withScanRows(of: source, rows: range) { input in
+                    all.withUnsafeMutableBufferPointer { target in
+                        medianFilterPatterns(input, positionCount: range.count * s.scanColumns, detectorRows: s.detectorRows,
+                                             detectorColumns: s.detectorColumns, windows: medianWindows, into: target.baseAddress! + first)
+                    }
                 }
+                progress?(Double(range.upperBound) / Double(s.scanRows))
             }
+            return all
         }
         return EditedCube(cube: try MemoryCube(shape: s, values: all), calibration: calibration)
     }
 
     // MARK: plumbing
 
+    /// The longest detector side an edit makes, the limit of the Fourier resampling. A larger ask is a slip in the size, and
+    /// memory for it would be asked for before anything else could refuse it.
+    static let maximumExtent = FourierResamplePlan.maximumSide
+
+    /// Throws ``MemoryCapExceeded`` for a result larger than the machine's memory, before any of it is allocated.
+    static func requireMemory(for shape: CubeShape, physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) throws {
+        try MemoryCapExceeded.check("The edited cube", count: shape.elementCount, elementBytes: MemoryLayout<Float>.stride,
+                                    cap: Int(clamping: physicalMemory))
+    }
+
     /// Applies `transform` to every pattern, tile by tile, into a cube of `outShape` (same scan).
     private static func perPattern(_ source: some CubeSource, outShape: CubeShape, calibration: Calibration,
-                                   _ transform: ([Float]) -> [Float]) async throws -> EditedCube {
+                                   _ isCancelled: (@Sendable () -> Bool)?, _ progress: (@Sendable (Double) -> Void)?,
+                                   _ transform: @Sendable ([Float]) -> [Float]) async throws -> EditedCube {
         let s = source.shape
         let dc = s.detectorCount
-        var all = [Float](); all.reserveCapacity(outShape.elementCount)
-        for range in try ScanTiling.automatic.ranges(for: s) {
-            try Task.checkCancellation()
-            let v = try await source.readScanTile(rows: range).values
-            for p in 0..<(range.count * s.scanColumns) {
-                all.append(contentsOf: transform(Array(v[(p * dc)..<((p + 1) * dc)])))
+        let all = try await withInterruption(isCancelled) {
+            var all = [Float](); all.reserveCapacity(outShape.elementCount)
+            for range in try ScanTiling.automatic.ranges(for: s) {
+                try checkInterrupted()
+                let v = try await source.readScanTile(rows: range).values
+                for p in 0..<(range.count * s.scanColumns) {
+                    all.append(contentsOf: transform(Array(v[(p * dc)..<((p + 1) * dc)])))
+                }
+                progress?(Double(range.upperBound) / Double(s.scanRows))
             }
+            return all
         }
         return EditedCube(cube: try MemoryCube(shape: outShape, values: all), calibration: calibration)
     }
@@ -348,28 +425,31 @@ extension CubeEditing {
         let s = source.shape
         let (outRows, outColumns, factor) = try fourierOutput(rows: s.detectorRows, columns: s.detectorColumns, spec)
         let out = try CubeShape(scanRows: s.scanRows, scanColumns: s.scanColumns, detectorRows: outRows, detectorColumns: outColumns)
+        try requireMemory(for: out)
         let plan = try FourierResamplePlan(rows: s.detectorRows, columns: s.detectorColumns, outputRows: outRows, outputColumns: outColumns,
                                            options: options)
         let inCount = s.detectorCount, outCount = outRows * outColumns
-        var all = [Float](repeating: 0, count: out.elementCount)
-        for range in try ScanTiling.automatic.ranges(for: s) {
-            if isCancelled?() == true { throw CancellationError() }
-            try Task.checkCancellation()
-            let tile = try await source.readScanTile(rows: range).values
-            let count = range.count * s.scanColumns, first = range.lowerBound * s.scanColumns
-            tile.withUnsafeBufferPointer { input in
-                all.withUnsafeMutableBufferPointer { output in
-                    let inBase = UnsafeSendable(UnsafeMutablePointer(mutating: input.baseAddress!))
-                    let outBase = UnsafeSendable(output.baseAddress! + first * outCount)
-                    DispatchQueue.concurrentPerform(iterations: count) { k in
-                        var plane = [Double](repeating: 0, count: inCount)
-                        for i in 0..<inCount { plane[i] = Double(inBase.pointer[k * inCount + i]) }
-                        let resized = plan.resample(plane, narrowToFloat: true)
-                        for i in 0..<outCount { outBase.pointer[k * outCount + i] = Float(resized[i]) }
+        let all = try await withInterruption(isCancelled) {
+            var all = [Float](repeating: 0, count: out.elementCount)
+            for range in try ScanTiling.automatic.ranges(for: s) {
+                try checkInterrupted()
+                let tile = try await source.readScanTile(rows: range).values
+                let count = range.count * s.scanColumns, first = range.lowerBound * s.scanColumns
+                tile.withUnsafeBufferPointer { input in
+                    all.withUnsafeMutableBufferPointer { output in
+                        let inBase = UnsafeSendable(UnsafeMutablePointer(mutating: input.baseAddress!))
+                        let outBase = UnsafeSendable(output.baseAddress! + first * outCount)
+                        DispatchQueue.concurrentPerform(iterations: count) { k in
+                            var plane = [Double](repeating: 0, count: inCount)
+                            for i in 0..<inCount { plane[i] = Double(inBase.pointer[k * inCount + i]) }
+                            let resized = plan.resample(plane, narrowToFloat: true)
+                            for i in 0..<outCount { outBase.pointer[k * outCount + i] = Float(resized[i]) }
+                        }
                     }
                 }
+                progress?(Double(range.upperBound) / Double(s.scanRows))
             }
-            progress?(Double(range.upperBound) / Double(s.scanRows))
+            return all
         }
         return EditedCube(cube: try MemoryCube(shape: out, values: all),
                           calibration: try calibration.afterResamplingDetector(rowFactor: factor))
@@ -415,7 +495,7 @@ private struct UnsafeSendable<T>: @unchecked Sendable {
 }
 
 /// The index maps, the optional low-pass and the transforms of one `fourier_resample` size pair, shared by every pattern.
-private struct FourierResamplePlan: Sendable {
+fileprivate struct FourierResamplePlan: Sendable {
     let rows: Int, columns: Int, outputRows: Int, outputColumns: Int
     let rowMap: [(out: Int, source: Int)], columnMap: [(out: Int, source: Int)]
     let forward: FFT2D, inverse: FFT2D

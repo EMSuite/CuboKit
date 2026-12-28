@@ -28,9 +28,12 @@ public enum ScanSelection: Sendable, Hashable {
 
 extension VirtualDiffraction {
     /// The median pattern over every position (py4DSTEM `get_dp_median`): per pixel the middle value, an even count the
-    /// mean of the two middle values in Double, NaN where any value is NaN.
-    public static func median(of source: some CubeSource, tiling: ScanTiling = .automatic) async throws -> DetectorImage {
-        try await pattern(of: source, statistic: .median, scan: .all, tiling: tiling)
+    /// mean of the two middle values in Double, NaN where any value is NaN. `progress` and `isCancelled` as in
+    /// ``pattern(of:statistic:scan:shift:path:tiling:medianWorkingBytes:progress:isCancelled:)``.
+    public static func median(of source: some CubeSource, tiling: ScanTiling = .automatic,
+                              progress: (@Sendable (Double) -> Void)? = nil,
+                              isCancelled: (@Sendable () -> Bool)? = nil) async throws -> DetectorImage {
+        try await pattern(of: source, statistic: .median, scan: .all, tiling: tiling, progress: progress, isCancelled: isCancelled)
     }
 
     /// A virtual diffraction pattern over a selection of positions, optionally centre-shifted (mean and max only).
@@ -174,7 +177,7 @@ extension VirtualDiffraction {
         } else {
             values = maximum
         }
-        return DetectorImage(detectorRows: shape.detectorRows, detectorColumns: shape.detectorColumns, values: values,
+        return DetectorImage(uncheckedRows: shape.detectorRows, columns: shape.detectorColumns, values: values,
                              path: .cpu)
     }
 
@@ -218,7 +221,7 @@ extension VirtualDiffraction {
             for i in 0..<width { out[start + i] = medians[i] }
             start = end
         }
-        return DetectorImage(detectorRows: shape.detectorRows, detectorColumns: shape.detectorColumns, values: out,
+        return DetectorImage(uncheckedRows: shape.detectorRows, columns: shape.detectorColumns, values: out,
                              path: .cpu)
     }
 
@@ -264,10 +267,10 @@ extension VirtualDiffraction {
             }
             progress?(Double(range.upperBound) / Double(shape.scanRows))
         }
-        if statistic == .max { return DetectorImage(detectorRows: qy, detectorColumns: qx, values: top, path: .cpu) }
+        if statistic == .max { return DetectorImage(uncheckedRows: qy, columns: qx, values: top, path: .cpu) }
         let norm = weights == nil ? Double(selected.count) : weight.value
         guard norm != 0 else { throw CuboVirtualError.invalidInput("the weights sum to zero") }
-        return DetectorImage(detectorRows: qy, detectorColumns: qx, values: moved.map { $0.value / norm }, path: .cpu)
+        return DetectorImage(uncheckedRows: qy, columns: qx, values: moved.map { $0.value / norm }, path: .cpu)
     }
 
     /// py4DSTEM's get_shifted_ar (Fourier): Re(IFFT2(FFT2(p) · exp(−2πi (sc · f_c + sr · f_r)))), f = fftfreq(n, 1).

@@ -27,8 +27,13 @@ final class MetalContext: @unchecked Sendable {
     let measureOrigin: MTLComputePipelineState
     let weightedPattern: MTLComputePipelineState
 
+    /// The machine's device alone: found in an instant, where ``shared`` compiles the kernels.
+    static let systemDevice: (any MTLDevice)? = MTLCreateSystemDefaultDevice()
+
+    /// Made on first use, from the passes on ``HeavyWorkExecutor`` (never by a question about availability): compiling the five
+    /// kernels takes long enough to be seen as a stutter on the main thread.
     static let shared: Result<MetalContext, CuboVirtualError> = {
-        guard let device = MTLCreateSystemDefaultDevice() else { return .failure(.noMetalDevice) }
+        guard let device = systemDevice else { return .failure(.noMetalDevice) }
         do { return .success(try MetalContext(device: device)) } catch let e as CuboVirtualError {
             return .failure(e)
         } catch { return .failure(.metal(error.localizedDescription)) }
@@ -63,6 +68,10 @@ final class MetalContext: @unchecked Sendable {
         var detectorRows: UInt32
         var detectorColumns: UInt32
         var unused: UInt32 = 0
+
+        init(positions: Int, shape: CubeShape) throws {
+            (self.positions, detectorRows, detectorColumns) = try MetalReducers.extents(positions: positions, shape: shape)
+        }
     }
 
     static let source = """
@@ -258,6 +267,7 @@ final class MetalContext: @unchecked Sendable {
             }
             if (!(sumI > 0.0f)) { break; }
             const float nc = sumIX / sumI, nr = sumIY / sumI;
+            if (cubo_non_finite(nc) || cubo_non_finite(nr)) { cr = NAN; cc = NAN; break; }   // a sum overflowed: no origin
             const bool settled = fabs(nc - cc) < 1e-4f && fabs(nr - cr) < 1e-4f;
             cc = nc; cr = nr;
             if (settled) { break; }
@@ -373,6 +383,16 @@ final class MetalContext: @unchecked Sendable {
 enum MetalReducers {
     static func context() throws -> MetalContext { try MetalContext.shared.get() }
 
+    /// The three extents as the kernels' `uint`. The kernels number the positions of a tile, three pairs per position, and the
+    /// pixels of the detector in 32 bits, so a tile or a detector beyond that is refused (the CPU path takes it).
+    static func extents(positions: Int, shape: CubeShape) throws -> (UInt32, UInt32, UInt32) {
+        guard let p = UInt32(exactly: positions), p <= UInt32.max / 3, UInt32(exactly: shape.detectorCount) != nil,
+              let rows = UInt32(exactly: shape.detectorRows), let columns = UInt32(exactly: shape.detectorColumns) else {
+            throw CuboVirtualError.invalidInput("a tile of \(positions) patterns of \(shape.detectorRows) × \(shape.detectorColumns) is more than the Metal path can number; use smaller tiles or the CPU path")
+        }
+        return (p, rows, columns)
+    }
+
     /// A kernel's compensated (sum, correction) pair in Double. A sum that is ±∞ or NaN is returned as it is: TwoSum on an
     /// infinite term leaves the sum at ±∞ but its correction at NaN (∞ − ∞), and so does the fma error of an infinite
     /// product; the CPU reference (`CompensatedSum.value`) drops the correction the same way.
@@ -408,8 +428,7 @@ enum MetalReducers {
             let out = try metal.buffer(floats: 6 * positions, label: "CuboKit CoM sums")
             try await metal.run(metal.centerOfMass, threads: positions, buffers: [data, wBuffer, wiBuffer, wjBuffer, out],
                                 offsets: [offset],
-                                dims: .init(positions: UInt32(positions), detectorRows: UInt32(shape.detectorRows),
-                                            detectorColumns: UInt32(shape.detectorColumns)))
+                                dims: .init(positions: positions, shape: shape))
             let v = MetalContext.floats(out, count: 6 * positions)
             let first = range.lowerBound * shape.scanColumns
             for k in 0..<positions {
@@ -427,10 +446,11 @@ enum MetalReducers {
                                       radiusScale: Float, passes: Int, margin: Float, binned: Bool) async throws -> [(Float, Float)] {
         let data = try metal.buffer(tile, label: "CuboKit origin tile")
         let out = try metal.buffer(floats: 2 * positions, label: "CuboKit origins (row, column)")
+        let extents = try extents(positions: positions, shape: shape)
         try await metal.run(metal.measureOrigin, threads: positions, buffers: [data, out],
                             constants: MetalContext.OriginParams(
-                                positions: UInt32(positions), detectorRows: UInt32(shape.detectorRows),
-                                detectorColumns: UInt32(shape.detectorColumns), passes: UInt32(passes),
+                                positions: extents.0, detectorRows: extents.1,
+                                detectorColumns: extents.2, passes: UInt32(passes),
                                 binned: binned ? 1 : 0, radius: radius, radiusScale: radiusScale, margin: margin))
         let v = MetalContext.floats(out, count: 2 * positions)
         return (0..<positions).map { (v[2 * $0], v[2 * $0 + 1]) }
@@ -448,14 +468,13 @@ enum MetalReducers {
             let (data, offset, positions) = try await feed.buffer(source, range)
             let image = try metal.buffer(floats: 2 * positions, label: "CuboKit virtual image tile (sum, correction)")
             try await metal.run(metal.virtualImage, threads: positions, buffers: [data, maskBuffer, image], offsets: [offset],
-                                dims: .init(positions: UInt32(positions), detectorRows: UInt32(shape.detectorRows),
-                                            detectorColumns: UInt32(shape.detectorColumns)))
+                                dims: .init(positions: positions, shape: shape))
             let first = range.lowerBound * shape.scanColumns
             let pairs = MetalContext.floats(image, count: 2 * positions)
             for k in 0..<positions { out[first + k] = combined(pairs[2 * k], pairs[2 * k + 1]) }
             progress?(Double(range.upperBound) / Double(shape.scanRows))
         }
-        return ScanImage(scanRows: shape.scanRows, scanColumns: shape.scanColumns, values: out, path: .metal)
+        return ScanImage(uncheckedRows: shape.scanRows, columns: shape.scanColumns, values: out, path: .metal)
     }
 
     static func meanAndMax(of source: some CubeSource, tiling: ScanTiling,
@@ -472,9 +491,7 @@ enum MetalReducers {
             try checkInterrupted()
             let (data, offset, positions) = try await feed.buffer(source, range)
             try await metal.run(metal.sumAndMax, threads: n, buffers: [data, sums, maxima], offsets: [offset],
-                                dims: .init(positions: UInt32(positions),
-                                            detectorRows: UInt32(shape.detectorRows),
-                                            detectorColumns: UInt32(shape.detectorColumns)))
+                                dims: .init(positions: positions, shape: shape))
             let s = MetalContext.floats(sums, count: 2 * n), m = MetalContext.floats(maxima, count: n)
             for i in 0..<n {
                 sum[i] += combined(s[2 * i], s[2 * i + 1])
@@ -483,9 +500,9 @@ enum MetalReducers {
             progress?(Double(range.upperBound) / Double(shape.scanRows))
         }
         let count = Double(shape.scanCount)
-        return (DetectorImage(detectorRows: shape.detectorRows, detectorColumns: shape.detectorColumns,
+        return (DetectorImage(uncheckedRows: shape.detectorRows, columns: shape.detectorColumns,
                               values: sum.map { $0 / count }, path: .metal),
-                DetectorImage(detectorRows: shape.detectorRows, detectorColumns: shape.detectorColumns,
+                DetectorImage(uncheckedRows: shape.detectorRows, columns: shape.detectorColumns,
                               values: maximum.map(Double.init), path: .metal))
     }
 
@@ -625,10 +642,10 @@ extension MetalReducers {
             }
             let weightBuffer = try metal.buffer(w, label: "CuboKit selection weights")
             let (data, offset, _) = try await feed.buffer(source, range)
+            let extents = try extents(positions: positions, shape: shape)
             try await metal.run(metal.weightedPattern, threads: n, buffers: [data, weightBuffer, sums, maxima],
                                 offsets: [offset],
-                                constants: WeightedDims(positions: UInt32(positions), detectorRows: UInt32(shape.detectorRows),
-                                                        detectorColumns: UInt32(shape.detectorColumns),
+                                constants: WeightedDims(positions: extents.0, detectorRows: extents.1, detectorColumns: extents.2,
                                                         weighted: weights == nil ? 0 : 1))
             let s = MetalContext.floats(sums, count: 2 * n), m = MetalContext.floats(maxima, count: n)
             for i in 0..<n {
@@ -637,7 +654,7 @@ extension MetalReducers {
             }
             progress?(Double(range.upperBound) / Double(shape.scanRows))
         }
-        return DetectorImage(detectorRows: shape.detectorRows, detectorColumns: shape.detectorColumns,
+        return DetectorImage(uncheckedRows: shape.detectorRows, columns: shape.detectorColumns,
                              values: statistic == .mean ? sum.map { $0 / count } : maximum.map(Double.init), path: .metal)
     }
 

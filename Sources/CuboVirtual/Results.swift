@@ -7,6 +7,7 @@
 //  reference does not.
 //
 
+import CuboCore
 import Foundation
 
 /// Where a reduction ran. There is no automatic choice: a number never depends on the hardware unless the caller asks.
@@ -25,8 +26,17 @@ public struct ScanImage: Sendable, Equatable {
     public let values: [Double]
     public let path: ComputePath
 
-    public init(scanRows: Int, scanColumns: Int, values: [Double], path: ComputePath) {
-        precondition(values.count == scanRows * scanColumns, "ScanImage: \(values.count) values for \(scanRows) × \(scanColumns)")
+    /// Throws `CuboVirtualError.sizeMismatch` unless `values` holds `scanRows * scanColumns` numbers.
+    public init(scanRows: Int, scanColumns: Int, values: [Double], path: ComputePath) throws {
+        guard fills(values.count, rows: scanRows, columns: scanColumns) else {
+            throw CuboVirtualError.sizeMismatch(rows: scanRows, columns: scanColumns, received: values.count)
+        }
+        self.init(uncheckedRows: scanRows, columns: scanColumns, values: values, path: path)
+    }
+
+    /// For the kit's own results, whose length follows from the extents.
+    package init(uncheckedRows scanRows: Int, columns scanColumns: Int, values: [Double], path: ComputePath) {
+        assert(values.count == scanRows * scanColumns)
         self.scanRows = scanRows
         self.scanColumns = scanColumns
         self.values = values
@@ -43,9 +53,17 @@ public struct DetectorImage: Sendable, Equatable {
     public let values: [Double]
     public let path: ComputePath
 
-    public init(detectorRows: Int, detectorColumns: Int, values: [Double], path: ComputePath) {
-        precondition(values.count == detectorRows * detectorColumns,
-                     "DetectorImage: \(values.count) values for \(detectorRows) × \(detectorColumns)")
+    /// Throws `CuboVirtualError.sizeMismatch` unless `values` holds `detectorRows * detectorColumns` numbers.
+    public init(detectorRows: Int, detectorColumns: Int, values: [Double], path: ComputePath) throws {
+        guard fills(values.count, rows: detectorRows, columns: detectorColumns) else {
+            throw CuboVirtualError.sizeMismatch(rows: detectorRows, columns: detectorColumns, received: values.count)
+        }
+        self.init(uncheckedRows: detectorRows, columns: detectorColumns, values: values, path: path)
+    }
+
+    /// For the kit's own results, whose length follows from the extents.
+    package init(uncheckedRows detectorRows: Int, columns detectorColumns: Int, values: [Double], path: ComputePath) {
+        assert(values.count == detectorRows * detectorColumns)
         self.detectorRows = detectorRows
         self.detectorColumns = detectorColumns
         self.values = values
@@ -62,6 +80,8 @@ public enum CuboVirtualError: Error, Equatable, Sendable, LocalizedError {
     case nonFiniteGeometry
     case pointOutsideDetector(row: Int, column: Int)
     case maskLengthMismatch(expected: Int, received: Int)
+    /// An image was given a number of values that is not its rows times its columns.
+    case sizeMismatch(rows: Int, columns: Int, received: Int)
     /// A Metal path was asked for on a machine without a Metal device; the caller may run `.cpu` instead.
     case noMetalDevice
     case metal(String)
@@ -84,6 +104,7 @@ public enum CuboVirtualError: Error, Equatable, Sendable, LocalizedError {
         case .nonFiniteGeometry: "A detector geometry needs finite values."
         case .pointOutsideDetector(let r, let c): "The point (\(r), \(c)) is outside the detector."
         case .maskLengthMismatch(let e, let r): "A mask needs \(e) weights, one per detector pixel; got \(r)."
+        case .sizeMismatch(let r, let c, let n): "An image of \(r) × \(c) cannot hold \(n) values."
         case .noMetalDevice: "No Metal device is available; run the CPU path."
         case .metal(let detail): "The Metal path failed: \(detail)."
         case .probeNotFound(let why): "No probe disk was found in the pattern: \(why)."
