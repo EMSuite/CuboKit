@@ -63,8 +63,8 @@ extension ParallaxPreprocessing {
     ///
     /// Only non-finite pixels inside the bright-field selection are an error (`nonfiniteValues`); elsewhere they are
     /// ignored by the mean. `maximumStackBytes` refuses (`stackTooLarge`) when the retained stacks (two for
-    /// `.unwindowed`, one for `.windowed`) would exceed it; without it the limit is the physical memory. `progress` receives a fraction in `0...1`; `isCancelled` is
-    /// polled per scan row and throws `CancellationError`.
+    /// `.unwindowed`, one for `.windowed`) would exceed it; without it the limit is the physical memory. `progress`
+    /// receives a fraction in `0...1`; `isCancelled` is polled per scan row and throws `CancellationError`.
     public static func prepare(source: some CubeSource,
         reciprocalSampling: ParallaxShift, energyEV: Double,
         threshold: Double = 0.8, edgeBlend: Double = 16,

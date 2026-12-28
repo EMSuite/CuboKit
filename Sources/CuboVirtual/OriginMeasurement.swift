@@ -153,7 +153,7 @@ public struct GaussianFilter: Sendable {
     /// NI_Correlate1D): the centre weight times the pixel, then (p[i − t] + p[i + t]) · k[t] for t = R down to 1. The
     /// pairing makes a mirror-symmetric pattern filter to exactly symmetric values, so exact ties stay ties. `edge` is
     /// scipy's `mode`; `.nearest` (the default) is the one the origin measurement uses. Throws `sizeMismatch` unless `p` holds
-    /// `rows × columns` values.
+    /// `rows × columns` values, both positive.
     public func apply(_ p: [Double], rows: Int, columns: Int, edge: Edge = .nearest) throws -> [Double] {
         guard rows > 0, columns > 0, fills(p.count, rows: rows, columns: columns) else {
             throw CuboVirtualError.sizeMismatch(rows: rows, columns: columns, received: p.count)
