@@ -9,23 +9,6 @@ public enum PtychographyPrecision: Sendable, Equatable {
     case single
 }
 
-/// A zeroed Float buffer owned by hand, so the hot loops use plain pointers.
-private struct FloatBuffer {
-    let pointer: UnsafeMutablePointer<Float>
-    let count: Int
-    init(_ count: Int) {
-        self.count = count
-        pointer = .allocate(capacity: max(count, 1))
-        pointer.initialize(repeating: 0, count: max(count, 1))
-    }
-    init(_ values: [Double]) {
-        self.init(values.count)
-        for k in values.indices { pointer[k] = Float(values[k]) }
-    }
-    func free() { pointer.deallocate() }
-    var doubles: [Double] { (0..<count).map { Double(pointer[$0]) } }
-}
-
 extension SingleslicePtychography {
     /// ``SingleslicePtychography/reconstruct(amplitudes:positions:object:probe:iterations:stepSize:normalizationMinimum:fixProbe:purePhaseObject:constrainObjectAmplitude:fixProbeCenterOfMass:constrainProbeAmplitude:probeAmplitudeRelativeRadius:probeAmplitudeRelativeWidth:fixProbeAperture:probeSupportMask:errorNormalization:positionCorrection:precision:isCancelled:progress:)``
     /// in Float32, for amplitudes that are already Float (no Double copy of the stack is made).
@@ -35,7 +18,8 @@ extension SingleslicePtychography {
     /// amplitude) run in Double once per iteration. Every detector size runs: a length vDSP's DFT takes (`2^n × {1, 3, 5, 15}`)
     /// directly, any other (165 and the like) as Bluestein's chirp-z through a Float vDSP DFT. Position correction is not
     /// available here.
-    /// `isCancelled` is polled before every fourth pattern and throws `CancellationError`; `progress` receives
+    /// The positions are transformed on every core, a batch at a time, and added up in scan order: the result does not depend on the
+    /// number of cores. `isCancelled` is asked before each batch and throws `CancellationError`; `progress` receives
     /// `(completedIterations, iterations)` after each iteration. The result is converted to Double.
     public static func reconstructSingle(
         amplitudes: [Float], positions: [PtychographyPosition],
@@ -71,7 +55,7 @@ extension SingleslicePtychography {
         let inverseCount = 1 / Float(n)
 
         // measured amplitudes in the spectrum's transposed layout (columns x rows), once
-        let measured = FloatBuffer(count * n); defer { measured.free() }
+        let measured = OwnedBuffer<Float>(count * n); defer { measured.free() }
         amplitudes.withUnsafeBufferPointer { source in
             for pattern in 0..<count {
                 vDSP_mtrans(source.baseAddress! + pattern * n, 1, measured.pointer + pattern * n, 1,
@@ -80,22 +64,24 @@ extension SingleslicePtychography {
         }
 
         let objectCount = objectRows * objectColumns
-        let or = FloatBuffer(object.real), oi = FloatBuffer(object.imaginary)
-        let pr = FloatBuffer(probe.real), pi = FloatBuffer(probe.imaginary)
-        let onr = FloatBuffer(objectCount), oni = FloatBuffer(objectCount), pn = FloatBuffer(objectCount)
-        let pnr = FloatBuffer(n), pni = FloatBuffer(n), on = FloatBuffer(n)
-        let psrT = FloatBuffer(n), psiT = FloatBuffer(n)                    // probe spectrum, transposed
-        let ar = FloatBuffer(n), ai = FloatBuffer(n)                        // work A
-        let sr = FloatBuffer(n), si = FloatBuffer(n)                        // the shifted probe, natural
-        let fr = FloatBuffer(n), fi = FloatBuffer(n)                        // far field, transposed
-        defer { for b in [or, oi, pr, pi, onr, oni, pn, pnr, pni, on, psrT, psiT, ar, ai, sr, si, fr, fi] { b.free() } }
+        // per position: the shifted probe, the exit and difference waves (8 bytes a pixel each) and the worker's scratch
+        let batches = PositionBatches(count: count, bytesPerPosition: 24 * n), stride = PositionBatches.stride(n)
+        let or = OwnedBuffer<Float>(object.real), oi = OwnedBuffer<Float>(object.imaginary)
+        let pr = OwnedBuffer<Float>(probe.real), pi = OwnedBuffer<Float>(probe.imaginary)
+        let sums = UpdateSums<Float>(objectCount: objectCount, probeCount: n)
+        let psrT = OwnedBuffer<Float>(n), psiT = OwnedBuffer<Float>(n)                         // probe spectrum, transposed
+        let ar = OwnedBuffer<Float>(batches.size * stride), ai = OwnedBuffer<Float>(batches.size * stride)   // per slot: work, then the difference wave
+        let sr = OwnedBuffer<Float>(batches.size * stride), si = OwnedBuffer<Float>(batches.size * stride)   // per slot: the shifted probe, natural
+        let fr = OwnedBuffer<Float>(batches.workers * stride), fi = OwnedBuffer<Float>(batches.workers * stride)   // per worker: far field, transposed
+        let patternErrors = OwnedBuffer<Float>(count)
+        let patches = PatchIndices(slots: batches.size, rows: rows, columns: columns, objectRows: objectRows, objectColumns: objectColumns)
+        defer {
+            for b in [or, oi, pr, pi, psrT, psiT, ar, ai, sr, si, fr, fi, patternErrors] { b.free() }
+            sums.free(); patches.free()
+        }
+        let parts = UpdateSums<Float>.parts(batches, patches)
 
         let rowFrequency = (0..<rows).map { frequency($0, rows) }, columnFrequency = (0..<columns).map { frequency($0, columns) }
-        var rowCos = [Float](repeating: 0, count: rows), rowSin = rowCos
-        var columnCos = [Float](repeating: 0, count: columns), columnSin = columnCos
-        var rowBase = [Int](repeating: 0, count: rows), columnIndex = [Int](repeating: 0, count: columns)
-        var indices = [Int](repeating: 0, count: n)
-        func wrapped(_ v: Int, _ n: Int) -> Int { let m = v % n; return m < 0 ? m + n : m }
 
         var errors = [Double]()
         let m = normalizationMinimum
@@ -105,7 +91,7 @@ extension SingleslicePtychography {
         }
         for iteration in 0..<iterations {
             try checkCancelled(isCancelled)
-            for buffer in [onr, oni, pn, pnr, pni, on] { buffer.pointer.update(repeating: 0, count: buffer.count) }
+            sums.zero()
             // the probe spectrum in Double (once per iteration), kept transposed in Float
             var spectrumReal = pr.doubles, spectrumImaginary = pi.doubles
             doubleFFT.transform(&spectrumReal, &spectrumImaginary, inverse: false)
@@ -113,79 +99,60 @@ extension SingleslicePtychography {
                 psrT.pointer[c * rows + r] = Float(spectrumReal[r * columns + c])
                 psiT.pointer[c * rows + r] = Float(spectrumImaginary[r * columns + c])
             } }
-            var error = 0.0
-            for pattern in 0..<count {
-                if pattern & 3 == 0 { try checkCancelled(isCancelled) }
-                let position = positions[pattern]
-                let rr = Int(position.row.rounded(.toNearestOrEven)), cc = Int(position.column.rounded(.toNearestOrEven))
-                let dr = position.row - Double(rr), dc = position.column - Double(cc)
-                for r in 0..<rows {
-                    let a = -2 * Double.pi * rowFrequency[r] * dr
-                    rowCos[r] = Float(cos(a)); rowSin[r] = Float(sin(a))
-                }
+            try batches.run(isCancelled: isCancelled, transform: { pattern, slot, worker in
+                let centre = nearestPixel(positions[pattern])
+                let ar = ar.pointer + slot * stride, ai = ai.pointer + slot * stride, sr = sr.pointer + slot * stride, si = si.pointer + slot * stride
+                let fr = fr.pointer + worker * stride, fi = fi.pointer + worker * stride
+                let rowPhase = rowFrequency.map { -2 * Double.pi * $0 * centre.rowFraction }
+                let rowCos = rowPhase.map { Float(cos($0)) }, rowSin = rowPhase.map { Float(sin($0)) }
                 for c in 0..<columns {   // the inverse transform's 1/n rides on the column ramp
-                    let a = -2 * Double.pi * columnFrequency[c] * dc
-                    columnCos[c] = Float(cos(a)) * inverseCount; columnSin[c] = Float(sin(a)) * inverseCount
-                }
-                for c in 0..<columns {
-                    let cc = columnCos[c], cs = columnSin[c], base = c * rows
+                    let a = -2 * Double.pi * columnFrequency[c] * centre.columnFraction
+                    let cc = Float(cos(a)) * inverseCount, cs = Float(sin(a)) * inverseCount, base = c * rows
                     for r in 0..<rows {
                         let cosine = rowCos[r] * cc - rowSin[r] * cs, sine = rowSin[r] * cc + rowCos[r] * cs
                         let a = psrT.pointer[base + r], b = psiT.pointer[base + r]
-                        ar.pointer[base + r] = a * cosine - b * sine; ai.pointer[base + r] = a * sine + b * cosine
+                        ar[base + r] = a * cosine - b * sine; ai[base + r] = a * sine + b * cosine
                     }
                 }
-                fft.inverse(aRe: ar.pointer, aIm: ai.pointer, bRe: sr.pointer, bIm: si.pointer)
+                fft.inverse(aRe: ar, aIm: ai, bRe: sr, bIm: si)
+                patches.set(slot: slot, row: centre.row, column: centre.column)
+                let rowOf = patches.rowPointer(slot: slot), columnOf = patches.columnPointer(slot: slot)
                 for r in 0..<rows {
-                    let rowOffset = r < (rows + 1) / 2 ? r : r - rows
-                    rowBase[r] = wrapped(rr + rowOffset, objectRows) * objectColumns
-                }
-                for c in 0..<columns {
-                    let colOffset = c < (columns + 1) / 2 ? c : c - columns
-                    columnIndex[c] = wrapped(cc + colOffset, objectColumns)
-                }
-                for r in 0..<rows {
-                    let base = r * columns, rowStart = rowBase[r]
+                    let base = r * columns, rowStart = rowOf[r] * objectColumns
                     for c in 0..<columns {
-                        let k = base + c, j = rowStart + columnIndex[c]
-                        indices[k] = j
-                        ar.pointer[k] = sr.pointer[k] * or.pointer[j] - si.pointer[k] * oi.pointer[j]
-                        ai.pointer[k] = sr.pointer[k] * oi.pointer[j] + si.pointer[k] * or.pointer[j]
+                        let k = base + c, j = rowStart + columnOf[c]
+                        ar[k] = sr[k] * or.pointer[j] - si[k] * oi.pointer[j]
+                        ai[k] = sr[k] * oi.pointer[j] + si[k] * or.pointer[j]
                     }
                 }
-                fft.forward(aRe: ar.pointer, aIm: ai.pointer, bRe: fr.pointer, bIm: fi.pointer)
+                fft.forward(aRe: ar, aIm: ai, bRe: fr, bIm: fi)
                 // Fourier-modulus projection, in the transposed layout, with the inverse's 1/n folded in
                 let target = measured.pointer + pattern * n
                 var patternError: Float = 0
                 for t in 0..<n {
-                    let a = fr.pointer[t], b = fi.pointer[t], wanted = target[t]
+                    let a = fr[t], b = fi[t], wanted = target[t]
                     let magnitude = (a * a + b * b).squareRoot()
                     let miss = wanted - magnitude
                     patternError += miss * miss
                     if magnitude > 0 {
                         let scale = wanted / magnitude
-                        fr.pointer[t] = (scale * a - a) * inverseCount; fi.pointer[t] = (scale * b - b) * inverseCount
+                        fr[t] = (scale * a - a) * inverseCount; fi[t] = (scale * b - b) * inverseCount
                     } else {
-                        fr.pointer[t] = wanted * inverseCount; fi.pointer[t] = 0
+                        fr[t] = wanted * inverseCount; fi[t] = 0
                     }
                 }
-                error += Double(patternError)
-                fft.inverse(aRe: fr.pointer, aIm: fi.pointer, bRe: ar.pointer, bIm: ai.pointer)
-                for k in 0..<n {
-                    let j = indices[k]
-                    let s0 = sr.pointer[k], s1 = si.pointer[k], f0 = ar.pointer[k], f1 = ai.pointer[k]
-                    let o0 = or.pointer[j], o1 = oi.pointer[j]
-                    onr.pointer[j] += s0 * f0 + s1 * f1; oni.pointer[j] += s0 * f1 - s1 * f0
-                    pn.pointer[j] += s0 * s0 + s1 * s1
-                    pnr.pointer[k] += o0 * f0 + o1 * f1; pni.pointer[k] += o0 * f1 - o1 * f0
-                    on.pointer[k] += o0 * o0 + o1 * o1
-                }
-            }
+                patternErrors.pointer[pattern] = patternError
+                fft.inverse(aRe: fr, aIm: fi, bRe: ar, bIm: ai)
+            }, parts: parts.object + parts.probe, add: { range, part in
+                sums.add(slots: range.count, part: part, of: parts, patches: patches, object: (or, oi), shifted: (sr, si),
+                         difference: (ar, ai))
+            })
+            let error = (0..<count).reduce(0.0) { $0 + Double(patternErrors.pointer[$1]) }
             var maxPN: Float = 0, maxON: Float = 0
-            vDSP_maxv(pn.pointer, 1, &maxPN, vDSP_Length(objectCount)); vDSP_maxv(on.pointer, 1, &maxON, vDSP_Length(n))
+            vDSP_maxv(sums.probeIntensity.pointer, 1, &maxPN, vDSP_Length(objectCount)); vDSP_maxv(sums.objectIntensity.pointer, 1, &maxON, vDSP_Length(n))
             for j in 0..<objectCount {
-                let s = Float(stepSize) * inverse(pn.pointer[j], maxPN)
-                or.pointer[j] += s * onr.pointer[j]; oi.pointer[j] += s * oni.pointer[j]
+                let s = Float(stepSize) * inverse(sums.probeIntensity.pointer[j], maxPN)
+                or.pointer[j] += s * sums.objectRe.pointer[j]; oi.pointer[j] += s * sums.objectIm.pointer[j]
             }
             if constrainObjectAmplitude || purePhaseObject { for j in 0..<objectCount {
                 let a0 = or.pointer[j], a1 = oi.pointer[j]
@@ -196,8 +163,8 @@ extension SingleslicePtychography {
             } }
             if !fixProbe {
                 for k in 0..<n {
-                    let s = Float(stepSize) * inverse(on.pointer[k], maxON)
-                    pr.pointer[k] += s * pnr.pointer[k]; pi.pointer[k] += s * pni.pointer[k]
+                    let s = Float(stepSize) * inverse(sums.objectIntensity.pointer[k], maxON)
+                    pr.pointer[k] += s * sums.probeRe.pointer[k]; pi.pointer[k] += s * sums.probeIm.pointer[k]
                 }
                 if fixProbeCenterOfMass || fixProbeAperture || constrainProbeAmplitude {
                     var re = pr.doubles, im = pi.doubles

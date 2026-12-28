@@ -116,7 +116,7 @@ package final class FFTPlan: @unchecked Sendable {   // immutable after init; vD
 }
 
 /// A 2-D transform on a rows × columns grid (row-major), rows then columns.
-package struct FFT2D {
+package struct FFT2D: Sendable {
     package let rows: Int, columns: Int
     private let rowPlan: FFTPlan, columnPlan: FFTPlan
 

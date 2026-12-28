@@ -498,6 +498,10 @@ parked for later. Speed against py4DSTEM is in `docs/benchmarks.md`.
   6.4 ms staged against 2.4 ms on the CPU, mask mean 9.7 against 1.6). The virtual image and the centre of mass are faster on
   Metal for a `MemoryCube`, the centre of mass at 128 x 128 detectors is not (one thread per pattern). Choosing the path is
   the app's.
+- **Single-slice ptychography uses every core and keeps its numbers.** An iteration transforms the positions in batches (at most four
+  per core) and adds them up in scan order, so the result is bit-identical for every batch size and number of cores. The buffers of a
+  batch take at most 256 MB, unless a single position needs more; very large detectors (1024 x 1024 in Double) therefore use fewer
+  cores. The multislice and mixed-state engines run on one core.
 - **Double FFT on lengths vDSP does not take** (Bluestein: padded parallax sizes, ptychography detectors such as 165) is bound
   by vDSP's Double FFT; a vectorised Bluestein on vDSP's DFT measured 1.1x and was not kept. Float32 callers use
   `ParallaxFourierShifter.shiftedSingle` and single-slice ptychography `.single`, which take every size. The hot-pixel mean

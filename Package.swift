@@ -80,7 +80,7 @@ let package = Package(
 
         .testTarget(name: "CuboBraggTests", dependencies: ["CuboCore", "CuboVirtual", "CuboBragg", "CuboEmbedding"],
                     exclude: ["Fixtures"], swiftSettings: settings),
-        .testTarget(name: "CuboPtychoTests", dependencies: ["CuboPtycho"], exclude: ["Fixtures"], swiftSettings: settings),
+        .testTarget(name: "CuboPtychoTests", dependencies: ["CuboPtycho", "CuboCore"], exclude: ["Fixtures"], swiftSettings: settings),
     ],
     swiftLanguageModes: [.v6]
 )
