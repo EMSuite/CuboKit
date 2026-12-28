@@ -1,5 +1,5 @@
-# CuboKit CI: the test run (tools/test.sh = `swift test -c release`) on every pull request; after merge the consumer check,
-# the README consumer and an iOS Simulator build; on a tag, the CHANGELOG version check.
+# CuboKit CI: the test run (tools/test.sh = `swift test -c release`) and an iPad Simulator build on every pull request; after merge the
+# consumer check and the README consumer; on a tag, the CHANGELOG version check.
 #
 # The package needs macOS 15 / iOS 18 or later and a Swift 6.2 or later toolchain (Package.swift: tools 6.2); the
 # macos-26 image with Xcode 26.6, pinned below, carries both.
@@ -94,13 +94,17 @@ jobs:
           swift --version
       - name: Gate (tools/test.sh, release)
         run: tools/test.sh
+      # In this job, so it needs no second Mac; also after a red test, so one run says both. GitHub's runner has the iOS Simulator platform,
+      # an org Mac runner's user does not.
+      - name: Build the libraries for iPad (Simulator, not run)
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' }}
+        run: xcodebuild -scheme CuboKit-Package -destination 'generic/platform=iOS Simulator' -quiet build
 
   post-merge:
-    name: Consumer checks and iOS build (after merge)
+    name: Consumer checks (after merge)
     # Not on pull requests: the free plan's macOS runners are scarce, so the extra builds run on main, tags and by hand.
     if: github.event_name != 'pull_request'
-    # GitHub's runner, always: it has the iOS Simulator platform installed, which the Mac runner's user does not
-    # (the iOS step failed there). The job runs after the merge and blocks nothing, so the queue does not matter.
+    # GitHub's runner, always: the job runs after the merge and blocks nothing, so the queue does not matter.
     runs-on: macos-26
     timeout-minutes: 90
     steps:
@@ -109,8 +113,6 @@ jobs:
         run: tools/consumer-check/run.sh
       - name: README consumer (a separate package compiling exactly the README's program, output checked)
         run: tools/readme-consumer/run.sh
-      - name: Build the libraries for iOS (Simulator, not run)
-        run: xcodebuild -scheme CuboKit-Package -destination 'generic/platform=iOS Simulator' -quiet build
 
   version:
     name: CHANGELOG version matches the tag
