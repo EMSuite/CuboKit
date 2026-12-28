@@ -42,13 +42,14 @@ public enum IteratedWindowSeed: Sendable, Hashable {
     /// additions per pattern, which outweighs the passes. `binnedCoarse` is ignored (it still takes part in equality).
     /// CPU only: `path: .metal` throws `unsupportedOnMetal`.
     case brightestDisk
-    /// py4DSTEM's start (`get_origin`): the maximum of the pattern filtered with a Gaussian of sigma = `radius`, reflecting at
-    /// the edges and cut at 4 sigma. The filter runs on the means of blocks of `max(1, Int(radius / 4))` pixels, so sigma is 4 to
-    /// 8 blocks (the pattern itself below 8 px, where nothing is approximated) and the start is the middle of a block, within
-    /// about an eighth of the radius of the filter's own maximum. Non-finite pixels and negative intensities as in the passes;
-    /// ties go to the first block in raster order. It takes the beam wherever it lies on the grid, also beside Bragg disks of
-    /// four fifths of its height and with a radius read twice too large. `binnedCoarse` is ignored (it still takes part in
-    /// equality). CPU only: `path: .metal` throws `unsupportedOnMetal`.
+    /// The maximum of the pattern filtered with a Gaussian of sigma = `radius`, cut at 4 sigma, as py4DSTEM's `get_origin` starts,
+    /// but with nothing outside the detector: py4DSTEM repeats the edge pixels there (`mode="nearest"`), which makes a Bragg disk
+    /// that the edge cuts count for more than the beam. A beam whose own middle lies within about half a radius of the edge can
+    /// lose to a strong Bragg disk instead (as it would lose its own other half in the passes).
+    /// The filter runs on the sums of blocks of `Int(radius / 4)` pixels, at least 2 from a radius of 4 px and 1 below it, and a
+    /// parabola through the best block and its neighbours gives the start. Two maxima within a few percent can change places.
+    /// Non-finite pixels and negative intensities as in the passes; ties go to the first block in raster order. `binnedCoarse` is
+    /// ignored (it still takes part in equality). CPU only: `path: .metal` throws `unsupportedOnMetal`.
     case smoothedPeak
 }
 
@@ -114,62 +115,60 @@ enum IteratedWindow {
         return (Float(bestR), Float(bestC))
     }
 
-    /// `IteratedWindowSeed.smoothedPeak`: the middle of the block where the block means, filtered with a Gaussian of sigma = `r`
-    /// pixels (cut at 4 sigma, edges reflected as scipy's `mode="reflect"`), are largest; the first such block in raster order.
+    /// `IteratedWindowSeed.smoothedPeak`: where the block sums, filtered with a Gaussian of sigma = `r` pixels (cut at 4 sigma, zero
+    /// outside the detector), are largest: the first such block in raster order, and within it the top of the parabola through it
+    /// and its neighbours. Beside a ring the passes start from the beam's middle only if the start is that close.
     static func smoothedPeak(_ pat: UnsafeBufferPointer<Float>, rows qy: Int, columns qx: Int, radius r: Float)
         -> (row: Float, column: Float) {
-        let b = min(max(1, Int(r / 4)), max(qy, qx))   // a block wider than the detector is the detector
+        let b = min(r < 4 ? 1 : max(2, Int(r / 4)), max(qy, qx))   // a block wider than the detector is the detector
         let ny = (qy + b - 1) / b, nx = (qx + b - 1) / b
         var blocks = [Float](repeating: 0, count: ny * nx)
         for y in 0..<qy {
             let line = (y / b) * nx
             for x in 0..<qx { blocks[line + x / b] += max(filled(pat, y, x, qy, qx), 0) }
         }
-        // Means, not sums: a block the detector's edge cuts holds fewer pixels.
-        for y in 0..<ny {
-            let height = min((y + 1) * b, qy) - y * b
-            for x in 0..<nx { blocks[y * nx + x] /= Float(height * (min((x + 1) * b, qx) - x * b)) }
-        }
         // A radius wider than the detector smooths it flat: the reach stays bounded, whatever radius is asked for.
         let sigma = min(max(r / Float(b), 0.1), Float(max(ny, nx)))   // below 0.1 the filter is the identity
         let reach = Int(4 * sigma + 0.5)
         let weights = (0...reach).map { (d: Int) -> Float in exp(-Float(d * d) / (2 * sigma * sigma)) }
-        /// Index `i` of a line of `n` with its mirror images beyond both ends (d c b a | a b c d | d c b a).
-        func mirrored(_ i: Int, _ n: Int) -> Int {
-            let m = i % (2 * n), k = m < 0 ? m + 2 * n : m
-            return k < n ? k : 2 * n - 1 - k
-        }
-        // `out[x] += w * (a[x] + c[x])`, on raw memory so that it vectorizes: it runs `4 r / b` times per line and direction.
-        func add(_ w: Float, _ a: UnsafePointer<Float>, _ c: UnsafePointer<Float>, to out: UnsafeMutablePointer<Float>) {
-            for x in 0..<nx { out[x] += w * (a[x] + c[x]) }
+        // `out[x] += w * a[x]`, on raw memory so that it vectorizes: it runs `8 r / b` times per line and direction.
+        func add(_ w: Float, _ a: UnsafePointer<Float>, to out: UnsafeMutablePointer<Float>) {
+            for x in 0..<nx { out[x] += w * a[x] }
         }
         var across = [Float](repeating: 0, count: ny * nx)
-        var line = [Float](repeating: 0, count: nx + 2 * reach)
+        var line = [Float](repeating: 0, count: nx + 2 * reach)   // a line of blocks between `reach` zeros on either side
         for y in 0..<ny {
-            for i in line.indices { line[i] = blocks[y * nx + mirrored(i - reach, nx)] }
+            for x in 0..<nx { line[reach + x] = blocks[y * nx + x] }
             line.withUnsafeBufferPointer { line in
                 across.withUnsafeMutableBufferPointer { across in
-                    let out = across.baseAddress! + y * nx, middle = line.baseAddress! + reach
-                    for x in 0..<nx { out[x] = weights[0] * middle[x] }
-                    for d in weights.indices.dropFirst() { add(weights[d], middle - d, middle + d, to: out) }
-                }
-            }
-        }
-        var best = -Float.greatestFiniteMagnitude, bestY = 0, bestX = 0
-        var sum = [Float](repeating: 0, count: nx)
-        for y in 0..<ny {
-            across.withUnsafeBufferPointer { across in
-                sum.withUnsafeMutableBufferPointer { sum in
-                    let lines = across.baseAddress!, out = sum.baseAddress!
-                    for x in 0..<nx { out[x] = weights[0] * lines[y * nx + x] }
-                    for d in weights.indices.dropFirst() {
-                        add(weights[d], lines + mirrored(y - d, ny) * nx, lines + mirrored(y + d, ny) * nx, to: out)
+                    for d in -reach...reach {
+                        add(weights[abs(d)], line.baseAddress! + reach + d, to: across.baseAddress! + y * nx)
                     }
                 }
             }
-            for x in 0..<nx where sum[x] > best { best = sum[x]; bestY = y; bestX = x }
         }
-        return (0.5 * Float(bestY * b + min((bestY + 1) * b, qy) - 1), 0.5 * Float(bestX * b + min((bestX + 1) * b, qx) - 1))
+        var smooth = [Float](repeating: 0, count: ny * nx)
+        across.withUnsafeBufferPointer { across in
+            smooth.withUnsafeMutableBufferPointer { smooth in
+                for y in 0..<ny {
+                    for k in max(0, y - reach)...min(ny - 1, y + reach) {
+                        add(weights[abs(k - y)], across.baseAddress! + k * nx, to: smooth.baseAddress! + y * nx)
+                    }
+                }
+            }
+        }
+        var best = 0
+        for k in smooth.indices where smooth[k] > smooth[best] { best = k }
+        /// The middle of block `i` of `n` in pixels, moved to the top of the parabola through it and the blocks `step` before and after.
+        func peak(_ i: Int, of n: Int, step: Int, size: Int) -> Float {
+            var at = Float(i)
+            if i > 0, i < n - 1 {
+                let before = smooth[best - step], after = smooth[best + step], bend = before - 2 * smooth[best] + after
+                if bend < 0 { at += min(max(0.5 * (before - after) / bend, -0.5), 0.5) }
+            }
+            return min((at + 0.5) * Float(b) - 0.5, Float(size - 1))
+        }
+        return (peak(best / nx, of: ny, step: nx, size: qy), peak(best % nx, of: nx, step: 1, size: qx))
     }
 
     /// One pattern: the centre (row, column) in detector pixels.
