@@ -119,7 +119,8 @@ private final class Log: @unchecked Sendable {
         let c = try cube(), log = Log()
         let a = try await PtychographyPreparation.amplitudes(from: c, origins: .uniform(row: 4, column: 4), tiling: .rows(2),
                                                              progress: { log.report($0) }, isCancelled: { _ = log.ask(); return false })
-        #expect(log.seen == [2.0 / 6, 4.0 / 6, 1])
+        let shares: [Double] = [2.0 / 6, 4.0 / 6, 1]
+        #expect(log.seen == shares)
         #expect(log.questions >= 18, "asked before each pattern")
         #expect(try await PtychographyPreparation.amplitudes(from: c, origins: .uniform(row: 4, column: 4)).values == a.values)
         let stopped = Log()
