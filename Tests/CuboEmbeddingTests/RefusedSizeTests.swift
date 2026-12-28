@@ -1,4 +1,4 @@
-import CuboEmbedding
+@testable import CuboEmbedding
 import Testing
 
 // Extents whose product overflows Int, and counts whose matrices no memory holds. They stopped the program before (CuboKit#91).
@@ -52,6 +52,23 @@ import Testing
         var signs = PCASignResolver(result: result)
         #expect(throws: EmbeddingError.self) { try signs.add([Double](), rows: huge, firstRow: 0) }
         #expect(throws: EmbeddingError.self) { try signs.add([Float](), rows: huge, firstRow: 0) }
+    }
+
+    /// The covariance of so many columns fits in no memory; the data itself are two or four short rows.
+    @Test func covarianceMemory() {
+        let columns = 1 << 20
+        let two = [Double](repeating: 1, count: 2 * columns)
+        for variant in [PCA.Variant.scikitLearn, .diffractionEmbeddingApp] {
+            #expect(throws: EmbeddingError.self) { _ = try PCA.fit(two, rows: 2, columns: columns, components: 1, variant: variant) }
+        }
+        for type in [GaussianMixture.CovarianceType.full, .tied] {
+            #expect(throws: FeaturizationError.self) {
+                _ = try GaussianMixture.fit(two, rows: 2, columns: columns, components: 1, covarianceType: type, seed: 0)
+            }
+        }
+        #expect(isAllocatable(rows: 4, columns: 4, matrices: 2, physicalMemory: 512))
+        #expect(!isAllocatable(rows: 4, columns: 4, matrices: 2, physicalMemory: 511))
+        #expect(!isAllocatable(rows: Int.max, columns: 2) && !isAllocatable(rows: Int.max, columns: 1, matrices: 2))
     }
 
     @Test func diffractionFeatures() {

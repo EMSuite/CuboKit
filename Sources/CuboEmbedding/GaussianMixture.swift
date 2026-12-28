@@ -97,8 +97,13 @@ public enum GaussianMixture {
             throw FeaturizationError.invalidInput("x.count \(x.count) is not rows \(n) × columns \(d), or fewer than two rows")
         }
         guard k >= 1, k <= n else { throw FeaturizationError.invalidInput("components \(k) must be in 1...\(n)") }
-        guard isAllocatable(rows: n, columns: k) else {
-            throw FeaturizationError.invalidInput("\(k) components for \(n) rows do not fit in memory")
+        let covariances = switch covarianceType {
+        case .full: isAllocatable(rows: d, columns: d, matrices: k)
+        case .tied: isAllocatable(rows: d, columns: d)
+        case .diag, .spherical: isAllocatable(rows: k, columns: d)
+        }
+        guard covariances, isAllocatable(rows: n, columns: k) else {
+            throw FeaturizationError.invalidInput("\(k) components for \(n) rows × \(d) columns do not fit in memory")
         }
         guard regCovar >= 0, tolerance >= 0, maxIterations >= 1 else {
             throw FeaturizationError.invalidInput("regCovar and tolerance must not be negative and maxIterations at least 1")
