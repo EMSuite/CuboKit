@@ -113,6 +113,10 @@ jobs:
         run: tools/consumer-check/run.sh
       - name: README consumer (a separate package compiling exactly the README's program, output checked)
         run: tools/readme-consumer/run.sh
+      # The tests ran on an org Mac, whose user has no iOS platform: the iPad build they skipped is made here.
+      - name: Build the libraries for iPad (Simulator, not run), when `test` could not
+        if: ${{ !cancelled() && vars.MACEM_MAC_RUNNER }}
+        run: xcodebuild -scheme CuboKit-Package -destination 'generic/platform=iOS Simulator' -quiet build
 
   version:
     name: CHANGELOG version matches the tag
