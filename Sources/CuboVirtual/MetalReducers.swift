@@ -512,7 +512,7 @@ enum MetalReducers {
 /// where their input buffer comes from differs:
 /// - a Float32 ``ResidentCube``: its own buffer at the tile's offset;
 /// - a Float32 ``MemoryCube`` of at least ``noCopyMinimumBytes``: one buffer over the cube's own values, made with
-///   `makeBuffer(bytesNoCopy:)` on the pages that hold them, at the tile's offset;
+///   `makeBuffer(bytesNoCopy:)` on the pages that hold them, at the tile's offset (staged in the Simulator);
 /// - a ``ResidentCube`` or ``MemoryCube`` held in another element type: one shared staging buffer, into which each tile is
 ///   converted straight from the cube's memory (no tile array; the conversion of every read, CuboKit#90);
 /// - any other source (or a no-copy buffer refused): one shared staging buffer of the call's largest tile, made once and
@@ -568,9 +568,13 @@ final class TileFeed {
 
     /// A buffer over the pages holding `values`, without a copy, and the byte offset of `values[0]` in it; nil when Metal
     /// refuses it. The array is a `let` of a ``MemoryCube`` and never mutated, so its storage does not move; the caller
-    /// keeps it alive (``pinned``) while the buffer exists.
+    /// keeps it alive (``pinned``) while the buffer exists. Always nil in the Simulator, whose Metal driver ends the program
+    /// on a buffer over an array's memory (CuboKit#128); the caller stages the tiles there, with the same results.
     static func noCopyBuffer(_ metal: MetalContext, _ values: [Float]) -> (buffer: MTLBuffer, offset: Int)? {
-        values.withUnsafeBufferPointer { v -> (MTLBuffer, Int)? in
+        #if targetEnvironment(simulator)
+        return nil
+        #else
+        return values.withUnsafeBufferPointer { v -> (MTLBuffer, Int)? in
             guard let base = v.baseAddress else { return nil }
             let page = UInt(getpagesize())
             let start = UInt(bitPattern: base)
@@ -582,6 +586,7 @@ final class TileFeed {
             b.label = "CuboKit memory cube (no copy)"
             return (b, Int(start - first))
         }
+        #endif
     }
 
     func buffer(_ source: some CubeSource, _ range: Range<Int>) async throws -> (buffer: MTLBuffer, offset: Int, positions: Int) {
