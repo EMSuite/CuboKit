@@ -131,7 +131,8 @@ public enum StrainFitMethod: Sendable, Equatable {
     case py4DSTEM
     /// mac4DSTEM's intensity-once normal equations in Float32 (``LatticeStrain/fitIntensityOnce(_:)``).
     case intensityOnce
-    /// ``intensityOnce`` after one robust reweighting pass that drops off-lattice peaks (``LatticeStrain/fitRobust(_:minimumPeaks:)``);
+    /// ``intensityOnce`` after one robust reweighting pass that drops off-lattice peaks (``LatticeStrain/fitRobust(_:minimumPeaks:weightExponent:)``),
+    /// with ``StrainMapOptions/robustWeightExponent``;
     /// a position whose fit the kit refuses (invalid input) is left unfitted and counted in ``StrainMapResult/refusedFitCount``.
     case robustIntensityOnce
 }
@@ -168,6 +169,9 @@ public struct StrainMapOptions: Sendable, Equatable {
     public var referenceMethod: StrainReferenceMethod = .median
     /// py4DSTEM's fit or the intensity-once variant.
     public var fitMethod: StrainFitMethod = .py4DSTEM
+    /// The power (0 to 2) of its intensity that a peak weighs with in ``StrainFitMethod/robustIntensityOnce``: 1 (mac4DSTEM), 0.5
+    /// or 0 (all peaks alike) keep a few bright disks from deciding the lattice. The other fit methods ignore it.
+    public var robustWeightExponent: Double = 1
     /// Nearest direction (py4DSTEM) or basis rounding.
     public var indexing: StrainIndexing = .nearestDirection
     /// Distance to the lattice node within which a peak is indexed by ``StrainIndexing/basisRounding(maximumOrder:)``, pixels;
@@ -376,6 +380,9 @@ public enum StrainMapping {
         }
         guard options.minimumPeaks >= 1 else { throw bad("minimumPeaks must be at least 1 (\(options.minimumPeaks))") }
         guard options.coordinateRotation.isFinite else { throw bad("coordinateRotation must be finite") }
+        guard options.robustWeightExponent >= 0, options.robustWeightExponent <= 2 else {
+            throw bad("robustWeightExponent must be from 0 to 2 (\(options.robustWeightExponent))")
+        }
         if let m = options.scanMask { guard m.count == n else { throw bad("the scan mask holds \(m.count) flags for \(n) positions") } }
         if case .region(let r) = options.reference { guard r.count == n else { throw bad("the reference region holds \(r.count) flags for \(n) positions") } }
         if case .supplied(let b) = options.reference {
@@ -434,7 +441,7 @@ public enum StrainMapping {
             case .intensityOnce:
                 fit = indexed.count >= options.minimumPeaks ? try LatticeStrain.fitIntensityOnce(indexed) : nil
             case .robustIntensityOnce:
-                do { fit = try LatticeStrain.fitRobust(indexed, minimumPeaks: options.minimumPeaks) }
+                do { fit = try LatticeStrain.fitRobust(indexed, minimumPeaks: options.minimumPeaks, weightExponent: options.robustWeightExponent) }
                 catch {
                     refusedCount += 1
                     if firstRefusal == nil { firstRefusal = "local lattice fit: \(error.localizedDescription)" }

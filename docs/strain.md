@@ -34,6 +34,10 @@ The three compatibility options are independent:
 - `fitIntensityOnce`: Float32 inputs/output, Double normal equations weighted by
   intensity once, weights floored at 1e-6, RMS residual. This exposes the original
   fit helper; the app's subsequent local robust refit/orchestration is not implied.
+- `fitRobust`: the same weights, then one pass that drops peaks off the lattice and fits the rest again. Its
+  `weightExponent` (in a scan `StrainMapOptions.robustWeightExponent`) sets the power of the intensity: 1 by default, 0
+  weights all peaks alike. py4DSTEM's fit has the power 2 and drops nothing. On its public Si/SiGe scan the maps with a
+  smaller power lie closer to the strain that the measured Ge content allows (#124); one scan does not settle a default.
 - `referenceMAD`: Float32 component medians followed by rejection when the sum
   of the two vector distances exceeds median distance + max(3*1.4826*MAD,
   0.02*mean basis length). Retain all candidates if fewer than half survive.
@@ -155,6 +159,6 @@ The tolerance is not tuned to the gaps; the fit quantities are of order 1 to 100
 - With a pixel-calibrated `BraggVectors`, py4DSTEM's histogram is in detector pixels but its fit works in calibrated
   units; the kit takes everything in detector pixels, so that mixed-unit case is not reproduced.
 - mac4DSTEM's other pipeline pieces beyond the named options: its inverse-matrix indexing gate with the +-8 index
-  limit, the robust local refit, the cluster-consensus orchestration, the Float32 diagnostics.
+  limit, the cluster-consensus orchestration, the Float32 diagnostics.
 - A position whose indexed intensities sum to zero is "not fitted" here; py4DSTEM stores NaN and fails later.
 - The Bragg disk detector (`CuboBragg`) is a separate step; the strain input is its centred output.

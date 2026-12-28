@@ -213,7 +213,8 @@ public enum ParallaxSubpixel: Sendable {
     /// `options.variant` selects py4DSTEM's loop (the default) or the source application's.
     /// `isCancelled` is polled before every deposition and iteration and throws `CancellationError` when it returns
     /// true; `progress` receives `(completed, total)` after each iteration. `memoryLimit` is that of
-    /// `kernelDensity`, for each upsampled image; from the second on the one before is still held, 8 bytes a point on top.
+    /// `kernelDensity`, for each upsampled image; from the second on the one before is still held,
+    /// 8 bytes a point on top (12 with `options.variant == .application`).
     public static func correctPositions(images: [[Double]], rows: Int, columns: Int, shifts: [ParallaxShift],
         window: [Double], scanSampling: ParallaxShift, factor: Double, sigmaPixels: Double = 0.125,
         lanczosOrder: Int? = nil, lowpass: Bool = false, options: ParallaxPositionCorrectionOptions,

@@ -12,13 +12,21 @@ extension LatticeStrain {
     /// Intensities of 1e10 and above are first divided by the largest intensity in Double (before the Float32 conversion
     /// that would overflow or lose the small weights), so any finite intensity is accepted; below 1e10 the weights are
     /// exactly those of earlier versions.
+    ///
+    /// `weightExponent` (0 to 2) is the power of the intensity a peak weighs with in the sum of squared distances. 1, the
+    /// default, is mac4DSTEM's rule and what counting noise asks for. 0 weights all peaks equally, and 2 is the weight of
+    /// py4DSTEM's `fit_lattice_vectors` (``fit(_:minimumPeaks:)``, without the pass that drops peaks). In a thick crystal
+    /// a bright disk is not filled evenly, so its correlation maximum lies off its centre by a fraction of a pixel that
+    /// does not shrink with the intensity; a smaller power then keeps a few bright disks from deciding the lattice. For
+    /// any power but 1 the weights are the intensities divided by the largest one, raised to the power in Double and
+    /// floored at 1e-6.
     /// The peak coordinates are relative to the diffraction origin; the returned origin is the fitted intercept in the
     /// same frame. Arithmetic follows the Float32 source (as ``fitIntensityOnce(_:)``): agreement with the Double
     /// formulas is about 1e-5 relative. Returns nil for fewer than `minimumPeaks` peaks or a singular design.
     /// Throws `invalidInput` for a non-finite coordinate, index or intensity, a coordinate or index of 1e10 or beyond
-    /// (unrepresentable in the Float32 fit), or a negative intensity.
-    public static func fitRobust(_ peaks: [LatticePeak], minimumPeaks: Int = 5) throws -> LatticeFit? {
-        guard minimumPeaks >= 1,
+    /// (unrepresentable in the Float32 fit), a negative intensity, or a `weightExponent` outside 0 to 2.
+    public static func fitRobust(_ peaks: [LatticePeak], minimumPeaks: Int = 5, weightExponent: Double = 1) throws -> LatticeFit? {
+        guard minimumPeaks >= 1, weightExponent >= 0, weightExponent <= 2,
               peaks.allSatisfy({ $0.vector.row.isFinite && $0.vector.column.isFinite && $0.intensity.isFinite && $0.intensity >= 0
                                  && $0.h.isFinite && $0.k.isFinite }),
               peaks.allSatisfy({ [$0.vector.row, $0.vector.column, $0.h, $0.k].allSatisfy { Float($0).isFinite && abs($0) < 1e10 } })
@@ -29,8 +37,12 @@ extension LatticeStrain {
         // any weight is after the division by the largest).
         let brightest = peaks.reduce(0.0) { max($0, $1.intensity) }
         let divisor = brightest >= 1e10 ? brightest : 1.0
+        func weight(_ intensity: Double) -> Float {
+            guard weightExponent != 1 else { return max(Float(intensity / divisor), 1e-6) }
+            return max(Float(pow(brightest > 0 ? intensity / brightest : 0, weightExponent)), 1e-6)
+        }
         let rows: [Row] = peaks.map {
-            (Float($0.h), Float($0.k), Float($0.vector.row), Float($0.vector.column), max(Float($0.intensity / divisor), 1e-6))
+            (Float($0.h), Float($0.k), Float($0.vector.row), Float($0.vector.column), weight($0.intensity))
         }
         func fitScaled(_ r: [Row]) -> (originX: Float, originY: Float, g1x: Float, g1y: Float, g2x: Float, g2y: Float, residual: Float)? {
             let top = r.reduce(Float(0)) { max($0, $1.wgt) }
