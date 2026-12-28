@@ -30,4 +30,7 @@ For a scan whose amplitudes do not fit in memory, `PtychographyPreparation.prepa
 them again from the cube, a tile at a time, past it. `SingleslicePtychography.reconstructSingle` takes the stream and gives the same
 result either way.
 
+`reconstructSingle` takes `path: .metal` to run its transforms on the GPU. It agrees with the Double path within the same tolerances
+as on the CPU, and throws where there is no Metal device: `VirtualDiffraction.metalIsAvailable` of CuboVirtual says so in advance.
+
 What the module does and does not provide is listed in <doc:Scope>.

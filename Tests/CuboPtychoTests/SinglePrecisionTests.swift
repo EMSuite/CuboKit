@@ -55,18 +55,27 @@ import CuboPtycho
                          probe: PtychographyArray(rows: d, columns: d, real: probeRe, imaginary: [Double](repeating: 0, count: d * d)))
     }
 
+    /// A Float32 result against the Double path's: object 1e-4 and probe 1e-5 absolute, the error history relative.
+    static func expectAgreement(_ reference: SingleslicePtychography.Result, _ single: SingleslicePtychography.Result, errors: Double,
+                                _ comment: Comment? = nil, sourceLocation: SourceLocation = #_sourceLocation) {
+        func gap(_ a: [Double], _ b: [Double]) -> Double {      // a NaN must fail, max() would skip it
+            a.count == b.count && b.allSatisfy(\.isFinite) ? zip(a, b).map { abs($0 - $1) }.max()! : .infinity
+        }
+        #expect(gap(reference.object.real, single.object.real) <= 1e-4, comment, sourceLocation: sourceLocation)
+        #expect(gap(reference.object.imaginary, single.object.imaginary) <= 1e-4, comment, sourceLocation: sourceLocation)
+        #expect(gap(reference.probe.real, single.probe.real) <= 1e-5, comment, sourceLocation: sourceLocation)
+        #expect(gap(reference.probe.imaginary, single.probe.imaginary) <= 1e-5, comment, sourceLocation: sourceLocation)
+        #expect(reference.errors.count == single.errors.count, comment, sourceLocation: sourceLocation)
+        for (a, b) in zip(reference.errors, single.errors) { #expect(abs(a - b) <= errors * abs(a), comment, sourceLocation: sourceLocation) }
+    }
+
     @Test func singleAgreesWithDouble() throws {
         let s = try Self.scene()
         let reference = try SingleslicePtychography.reconstruct(amplitudes: s.amplitudes, positions: s.positions, object: s.object,
                                                                 probe: s.probe, iterations: 3)
         let single = try SingleslicePtychography.reconstruct(amplitudes: s.amplitudes, positions: s.positions, object: s.object,
                                                              probe: s.probe, iterations: 3, precision: .single)
-        func worst(_ a: [Double], _ b: [Double]) -> Double { zip(a, b).map { abs($0 - $1) }.max()! }
-        #expect(worst(reference.object.real, single.object.real) <= 1e-4)
-        #expect(worst(reference.object.imaginary, single.object.imaginary) <= 1e-4)
-        #expect(worst(reference.probe.real, single.probe.real) <= 1e-5)
-        #expect(worst(reference.probe.imaginary, single.probe.imaginary) <= 1e-5)
-        for (a, b) in zip(reference.errors, single.errors) { #expect(abs(a - b) <= 1e-5 * abs(a)) }
+        Self.expectAgreement(reference, single, errors: 1e-5)
         #expect(single.errors[2] < single.errors[0])      // it converges
         #expect(single.positions.count == s.positions.count)
     }
@@ -158,6 +167,17 @@ import CuboPtycho
 
     /// The single path against the Double path on a `rows x columns` detector over a `size x size` object.
     static func agreesWithDouble(rows: Int, columns: Int, size: Int) throws {
+        let s = try scene(rows: rows, columns: columns, size: size)
+        let reference = try SingleslicePtychography.reconstruct(amplitudes: s.amplitudes, positions: s.positions, object: s.object, probe: s.probe,
+                                                                iterations: 3)
+        let single = try SingleslicePtychography.reconstruct(amplitudes: s.amplitudes, positions: s.positions, object: s.object, probe: s.probe,
+                                                             iterations: 3, precision: .single)
+        SinglePrecisionTests.expectAgreement(reference, single, errors: 1e-4)
+        #expect(reference.errors[2] < reference.errors[0])
+    }
+
+    /// Twelve fractional positions of a probe with a phase, on a known object.
+    static func scene(rows: Int, columns: Int, size: Int) throws -> SinglePrecisionTests.Scene {
         let n = rows * columns
         var probeRe = [Double](repeating: 0, count: n), probeIm = probeRe
         for r in 0..<rows { for c in 0..<columns {
@@ -197,15 +217,6 @@ import CuboPtycho
             let (fr, fi) = Self.dft(exitRe, exitIm, rows: rows, columns: columns, sign: -1)
             for k in 0..<n { amplitudes[p * n + k] = (fr[k] * fr[k] + fi[k] * fi[k]).squareRoot() }
         }
-        let reference = try SingleslicePtychography.reconstruct(amplitudes: amplitudes, positions: positions, object: start, probe: probe, iterations: 3)
-        let single = try SingleslicePtychography.reconstruct(amplitudes: amplitudes, positions: positions, object: start, probe: probe,
-                                                             iterations: 3, precision: .single)
-        func gap(_ a: [Double], _ b: [Double]) -> Double { zip(a, b).map { abs($0 - $1) }.max()! }
-        #expect(gap(reference.object.real, single.object.real) <= 1e-4)
-        #expect(gap(reference.object.imaginary, single.object.imaginary) <= 1e-4)
-        #expect(gap(reference.probe.real, single.probe.real) <= 1e-5)
-        #expect(gap(reference.probe.imaginary, single.probe.imaginary) <= 1e-5)
-        for (a, b) in zip(reference.errors, single.errors) { #expect(abs(a - b) <= 1e-4 * abs(a)) }
-        #expect(reference.errors[2] < reference.errors[0])
+        return SinglePrecisionTests.Scene(amplitudes: amplitudes, positions: positions, object: start, probe: probe)
     }
 }

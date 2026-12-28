@@ -706,6 +706,17 @@ do {
     let singleFloat = try SingleslicePtychography.reconstructSingle(amplitudes: amps.map { Float($0) }, positions: positions, object: object, probe: probe, iterations: 2)
     check("SingleslicePtychography precision .single, reconstructSingle and progress",
           single.errors.count == 2 && ptychoProgress == [1, 2] && singleFloat.errors == single.errors && PtychographyPrecision.double != .single)
+    if VirtualDiffraction.metalIsAvailable {
+        let onMetal = try SingleslicePtychography.reconstructSingle(amplitudes: amps.map { Float($0) }, positions: positions, object: object, probe: probe,
+                                                                    iterations: 2, path: .metal)
+        check("SingleslicePtychography.reconstructSingle(path: .metal)", onMetal.errors.count == 2 && abs(onMetal.errors[0] - single.errors[0]) <= 1e-4 * single.errors[0])
+    } else {
+        var refused = false
+        do {
+            _ = try SingleslicePtychography.reconstructSingle(amplitudes: amps.map { Float($0) }, positions: positions, object: object, probe: probe, path: .metal)
+        } catch CuboVirtualError.noMetalDevice { refused = true }
+        check("SingleslicePtychography.reconstructSingle(path: .metal) without a device", refused)
+    }
     let shifter = try ParallaxFourierShifter(rows: 16, columns: 16)
     let shiftedFloat = try shifter.shiftedSingle([Float](repeating: 1, count: 256), by: ParallaxShift(row: 0.5, column: 0.25))
     let shiftedBatch = try shifter.shiftedSingle([[Float](repeating: 1, count: 256)], by: [ParallaxShift(row: 1, column: 1)])

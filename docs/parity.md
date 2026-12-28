@@ -286,7 +286,7 @@ CuboKit has no stateful `Calibration` object yet; its measurements return plain 
 
 | py4DSTEM | CuboKit | State | Mark | Tolerance (source) |
 |---|---|---|---|---|
-| `SingleslicePtychography` (`preprocess`, `reconstruct`) | `CuboPtycho` | partial: CPU single-slice gradient descent from preprocessed amplitudes; scope below | useful | none upstream; np.allclose defaults |
+| `SingleslicePtychography` (`preprocess`, `reconstruct`) | `CuboPtycho` | partial: single-slice gradient descent from preprocessed amplitudes, on the CPU and in Float32 also on Metal; scope below | useful | none upstream; np.allclose defaults |
 | `MultislicePtychography` (`preprocess`, `reconstruct`) | `MultislicePtychography`, `PtychographyPreparation` | partial (0.5.0): CPU Double gradient descent through slices with Fresnel propagators, identical-slices option; tilted propagators, z-regularisation, TV and `middle_focus` absent; scope in the ptychography details below | useful | none upstream; np.allclose defaults |
 | `MixedstatePtychography` (`preprocess`, `reconstruct`) | `MixedstatePtychography`, `PtychographyPreparation` | partial (0.5.0): CPU Double gradient descent with several probe states, orthogonalisation, seeded NumPy-compatible initial states, probe constraints; scope in the ptychography details below | useful | none upstream; np.allclose defaults |
 | `MixedstateMultislicePtychography` | `CuboPtycho` | missing (planned: `CuboPtycho`) | useful | none upstream; np.allclose defaults |
@@ -400,7 +400,7 @@ This refines the preprocessing row above (not counted twice). Generator
 pin means, masks and every cleaned sample exactly today (measured gap 0; a tolerance against py4DSTEM would be allowed).
 Supported input and numerical details: `docs/hot-pixels.md`.
 
-## CPU ptychography details (refines the headline above; not counted twice)
+## Ptychography details (refines the headline above; not counted twice)
 
 | py4DSTEM f050d207 | CuboKit | State |
 |---|---|---|
@@ -509,6 +509,14 @@ parked for later. Speed against py4DSTEM is in `docs/benchmarks.md`.
   held, 5.0 GB from the Double array. Each iteration then also reads the file and shifts every pattern,
   on fewer cores at large detectors (1024 x 1024 three). The Double, multislice and
   mixed-state engines and position correction still need the whole stack.
+- **Single-slice ptychography on Metal.** `reconstructSingle(path: .metal)` runs the transforms, the exit wave and the projection on the
+  GPU in Float32, for every detector size; the CPU adds the positions up in scan order. It is held to the Double path at the Float32
+  tolerances of the CPU path: object 1e-4 and probe 1e-5 absolute, errors 1e-5 relative (1e-4 at fractional positions). MPSGraph's
+  Fourier transform is up to about four times less exact than vDSP's in Float32 (root mean square 2e-7 to 1.2e-6 of the pattern's,
+  measured on 13 x 26 to 512 x 512). The same input gives the same bits on one machine; another batch size or another GPU may change
+  the last digits, as the CPU path's do not. The CPU stays the default. In Float32, on either path, pixels whose far field all but
+  vanishes take their phase from rounding; a smooth probe on an empty starting object has many, and there the object differs from
+  the Double path's by a few 1e-3.
 - **Double FFT on lengths vDSP does not take** (Bluestein: padded parallax sizes, ptychography detectors such as 165) is bound
   by vDSP's Double FFT; a vectorised Bluestein on vDSP's DFT measured 1.1x and was not kept. Float32 callers use
   `ParallaxFourierShifter.shiftedSingle` and single-slice ptychography `.single`, which take every size. The hot-pixel mean

@@ -1,5 +1,6 @@
 import CuboCore
 import CuboPtycho
+import CuboVirtual
 import Foundation
 import Testing
 
@@ -40,6 +41,34 @@ struct PtychoSingleBench {
         print(String(format: "PTYCHOBENCH %dx%d 2 iterations x 49: Double median %.1f ms best %.1f ms | single median %.1f ms best %.1f ms | errors %.4f %.4f",
                      rows, columns, double.median, double.best, single.median, single.best,
                      double.result.errors.last!, single.result.errors.last!))
+    }
+
+    /// The Float32 iteration on the CPU and with its transforms on the GPU (CuboKit#130): the best of four single iterations, after one that
+    /// compiles the kernels and the transforms' graphs. The graphs are compiled again in every call, so a call of ten iterations is timed too.
+    @Test(.enabled(if: VirtualDiffraction.metalIsAvailable, "no Metal device on this machine"),
+          arguments: [(64, 2048), (128, 1024), (165, 512), (256, 256), (512, 64)])
+    func cpuAgainstMetal(d: Int, count: Int) throws {
+        let n = d * d, side = Int(Double(count).squareRoot().rounded(.up)), size = 2 * d + 64
+        let amplitudes = (0..<count * n).map { 0.5 + 0.4 * sin(Float($0 % 977) / 31) }
+        let probe = try PtychographyArray(rows: d, columns: d, real: (0..<n).map { k in
+            let r = Double(min(k / d, d - k / d)), c = Double(min(k % d, d - k % d)); return exp(-(r * r + c * c) / 400)
+        }, imaginary: [Double](repeating: 0, count: n))
+        let object = try PtychographyArray(rows: size, columns: size, real: [Double](repeating: 1, count: size * size),
+                                           imaginary: [Double](repeating: 0, count: size * size))
+        let step = Double(d) / Double(side)
+        let positions = (0..<count).map { PtychographyPosition(row: Double(d) / 2 + Double($0 / side) * step + 0.3, column: Double(d) / 2 + Double($0 % side) * step) }
+        func best(_ path: ComputePath, iterations: Int) throws -> Double {
+            var least = Double.infinity
+            for run in 0..<5 {
+                let start = DispatchTime.now().uptimeNanoseconds
+                _ = try SingleslicePtychography.reconstructSingle(amplitudes: amplitudes, positions: positions, object: object, probe: probe,
+                                                                  iterations: iterations, path: path)
+                if run > 0 { least = min(least, Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6) }
+            }
+            return least
+        }
+        print(String(format: "PTYCHOMETAL %d x %dx%d, best of 4: one iteration CPU %.1f ms, Metal %.1f ms | ten iterations CPU %.1f ms, Metal %.1f ms",
+                     count, d, d, try best(.cpu, iterations: 1), try best(.metal, iterations: 1), try best(.cpu, iterations: 10), try best(.metal, iterations: 10)))
     }
 
     /// The amplitudes in one Double array, held as Float32, and made again in every iteration (CuboKit#101): the pass that makes them

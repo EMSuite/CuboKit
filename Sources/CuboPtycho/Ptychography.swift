@@ -335,8 +335,8 @@ public enum SingleslicePtychography {
                     }
                     error.pointer[0] = sum
                 } else {
-                    sums.add(slots: range.count, part: part, of: parts, patches: patches, object: (or, oi), shifted: (sr, si),
-                             difference: (fr, fi))
+                    sums.add(slots: range.count, part: part, of: parts, patches: patches, object: (or, oi), shifted: .init(sr, si, count: n),
+                             difference: .init(fr, fi, count: n))
                 }
             })
             let maxPN = sums.probeIntensity.maximum, maxON = sums.objectIntensity.maximum, m = normalizationMinimum
