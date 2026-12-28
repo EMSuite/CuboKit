@@ -216,6 +216,11 @@ public enum SingleslicePtychography {
     /// the derivatives being the intensity change when the object patch is read one row (column) further. An iteration is one
     /// batch of all positions, as py4DSTEM's default. A pattern whose 2 x 2 normal matrix is singular keeps its position
     /// (py4DSTEM raises). The corrected positions are in `Result.positions`.
+    ///
+    /// The positions are transformed on every core, a batch at a time (at most four per core; the buffers take at most 256 MB, unless a
+    /// single position needs more), and added up in scan order: the result does not depend on the number of cores. `isCancelled` is
+    /// asked before each batch and throws `CancellationError`; `progress` receives `(completedIterations, iterations)` after each
+    /// iteration.
     public static func reconstruct(amplitudes: [Double], positions: [PtychographyPosition],
                                    object: PtychographyArray, probe: PtychographyArray,
                                    iterations: Int = 8, stepSize: Double = 0.5,
@@ -265,82 +270,53 @@ public enum SingleslicePtychography {
         }
         let fft = FFT2D(rows:probe.rows,columns:probe.columns)
         let initialAperture = fixProbeAperture ? fourierAmplitude(probe.real, probe.imaginary, fft) : []
-        var or = object.real, oi = object.imaginary, pr = probe.real, pi = probe.imaginary
+        let or = OwnedBuffer<Double>(object.real), oi = OwnedBuffer<Double>(object.imaginary)
+        var pr = probe.real, pi = probe.imaginary
         var errors = [Double]()
         var currentPositions = positions
         let initialMean = (positions.reduce(0) { $0 + $1.row } / Double(count), positions.reduce(0) { $0 + $1.column } / Double(count))
-        func wrapped(_ v: Int, _ n: Int) -> Int { let m = v % n; return m < 0 ? m+n : m }
-        let rows = probe.rows, columns = probe.columns, objectRows = object.rows, objectColumns = object.columns
+        let rows = probe.rows, columns = probe.columns, objectCount = object.rows * object.columns
+        // per position: the shifted probe, the far field, the residual and the transform's scratch
+        // (with a position correction, whose own batches come on top, each takes half of the limit)
+        let maxBytes = positionCorrection == nil ? PositionBatches.maxBytes : PositionBatches.maxBytes / 2
+        let batches = PositionBatches(count: count, bytesPerPosition: 72 * n, maxBytes: maxBytes), stride = PositionBatches.stride(n)
+        let sums = UpdateSums<Double>(objectCount: objectCount, probeCount: n)
+        let sr = OwnedBuffer<Double>(batches.size * stride), si = OwnedBuffer<Double>(batches.size * stride)   // per slot: the shifted probe
+        let fr = OwnedBuffer<Double>(batches.size * stride), fi = OwnedBuffer<Double>(batches.size * stride)   // per slot: far field, difference wave
+        let residual = OwnedBuffer<Double>(batches.size * stride), error = OwnedBuffer<Double>(1)
+        let scratch = OwnedBuffer<Double>(fft.usesDFT ? 4 * n * batches.workers : 0)
+        let patches = PatchIndices(slots: batches.size, rows: rows, columns: columns, objectRows: object.rows, objectColumns: object.columns)
+        defer { for b in [or, oi, sr, si, fr, fi, residual, error, scratch] { b.free() }; sums.free(); patches.free() }
+        let parts = UpdateSums<Double>.parts(batches, patches)
         let rowFrequency = (0..<rows).map { frequency($0, rows) }, columnFrequency = (0..<columns).map { frequency($0, columns) }
-        var rowCos = [Double](repeating: 0, count: rows), rowSin = rowCos
-        var columnCos = [Double](repeating: 0, count: columns), columnSin = columnCos
-        var rowBase = [Int](repeating: 0, count: rows), columnIndex = [Int](repeating: 0, count: columns)
-        var indices = [Int](repeating: 0, count: n)
-        var sr = [Double](repeating: 0, count: n), si = sr, fr = sr, fi = sr
-        var scratch = [Double](repeating: 0, count: fft.usesDFT ? 4*n : 1)
         for iteration in 0..<iterations {
             try checkCancelled(isCancelled)
-            var onr = [Double](repeating:0,count:or.count), oni = onr, pn = onr
-            var pnr = [Double](repeating:0,count:n), pni = pnr, on = pnr
+            sums.zero(); error.zero()
             var psr = pr, psi = pi
             fft.transform(&psr,&psi,inverse:false)
-            var error = 0.0
-            var cancelled = false
-            pn.withUnsafeMutableBufferPointer { pnP in on.withUnsafeMutableBufferPointer { onP in
-            onr.withUnsafeMutableBufferPointer { onrP in oni.withUnsafeMutableBufferPointer { oniP in
-            pnr.withUnsafeMutableBufferPointer { pnrP in pni.withUnsafeMutableBufferPointer { pniP in
-            or.withUnsafeBufferPointer { orP in oi.withUnsafeBufferPointer { oiP in
-            amplitudes.withUnsafeBufferPointer { ampP in
-            psr.withUnsafeBufferPointer { psrP in psi.withUnsafeBufferPointer { psiP in
-            sr.withUnsafeMutableBufferPointer { srP in si.withUnsafeMutableBufferPointer { siP in
-            fr.withUnsafeMutableBufferPointer { frP in fi.withUnsafeMutableBufferPointer { fiP in
-            scratch.withUnsafeMutableBufferPointer { scP in
-                let srp = srP.baseAddress!, sip = siP.baseAddress!, frp = frP.baseAddress!, fip = fiP.baseAddress!
-                for pattern in 0..<count {
-                    if pattern & 3 == 0, isCancelled?() == true { cancelled = true; break }
-                    let position = currentPositions[pattern]
-                    let rr = Int(position.row.rounded(.toNearestOrEven)), cc = Int(position.column.rounded(.toNearestOrEven))
-                    let dr = position.row-Double(rr), dc = position.column-Double(cc)
-                    // the shifted probe: spectrum times exp(-2 pi i (f_r dr + f_c dc)), a product of a row and a column ramp
-                    for r in 0..<rows {
-                        let a = -2 * Double.pi * rowFrequency[r] * dr
-                        rowCos[r] = cos(a); rowSin[r] = sin(a)
-                    }
+            let spectrum = (re: psr, im: psi), scanned = currentPositions
+            try batches.run(isCancelled: isCancelled, transform: { pattern, slot, worker in
+                let centre = nearestPixel(scanned[pattern])
+                let srp = sr.pointer + slot*stride, sip = si.pointer + slot*stride, frp = fr.pointer + slot*stride, fip = fi.pointer + slot*stride
+                let miss = residual.pointer + slot*stride, work = scratch.pointer + (fft.usesDFT ? worker*4*n : 0)
+                shiftProbe(spectrum, rowFrequency, columnFrequency, centre.rowFraction, centre.columnFraction, into: srp, sip)
+                fft.transform(real: srp, imaginary: sip, inverse: true, scratch: work)
+                patches.set(slot: slot, row: centre.row, column: centre.column)
+                let rowOf = patches.rowPointer(slot: slot), columnOf = patches.columnPointer(slot: slot)
+                for r in 0..<rows {
+                    let base = r*columns, rowStart = rowOf[r]*object.columns
                     for c in 0..<columns {
-                        let a = -2 * Double.pi * columnFrequency[c] * dc
-                        columnCos[c] = cos(a); columnSin[c] = sin(a)
+                        let k = base+c, j = rowStart+columnOf[c]
+                        frp[k] = srp[k]*or.pointer[j]-sip[k]*oi.pointer[j]; fip[k] = srp[k]*oi.pointer[j]+sip[k]*or.pointer[j]
                     }
-                    for r in 0..<rows {
-                        let rc = rowCos[r], rs = rowSin[r], base = r*columns
-                        for c in 0..<columns {
-                            let cosine = rc*columnCos[c]-rs*columnSin[c], sine = rs*columnCos[c]+rc*columnSin[c]
-                            let a = psrP[base+c], b = psiP[base+c]
-                            srp[base+c] = a*cosine-b*sine; sip[base+c] = a*sine+b*cosine
-                        }
-                    }
-                    fft.transform(real: srp, imaginary: sip, inverse: true, scratch: scP.baseAddress!)
-                    for r in 0..<rows {
-                        let rowOffset = r < (rows+1)/2 ? r : r-rows
-                        rowBase[r] = wrapped(rr+rowOffset,objectRows)*objectColumns
-                    }
-                    for c in 0..<columns {
-                        let colOffset = c < (columns+1)/2 ? c : c-columns
-                        columnIndex[c] = wrapped(cc+colOffset,objectColumns)
-                    }
-                    for r in 0..<rows {
-                        let base = r*columns, rowStart = rowBase[r]
-                        for c in 0..<columns {
-                            let k = base+c, j = rowStart+columnIndex[c]
-                            indices[k] = j
-                            frp[k] = srp[k]*orP[j]-sip[k]*oiP[j]; fip[k] = srp[k]*oiP[j]+sip[k]*orP[j]
-                        }
-                    }
-                    fft.transform(real: frp, imaginary: fip, inverse: false, scratch: scP.baseAddress!)
-                    // Fourier-modulus projection: measured * F/|F| - F (a vanishing F takes phase 0, as atan2(0, 0))
+                }
+                fft.transform(real: frp, imaginary: fip, inverse: false, scratch: work)
+                // Fourier-modulus projection: measured * F/|F| - F (a vanishing F takes phase 0, as atan2(0, 0))
+                amplitudes.withUnsafeBufferPointer { amplitudes in
                     for k in 0..<n {
                         let a = frp[k], b = fip[k]
-                        let magnitude = (a*a+b*b).squareRoot(), measured = ampP[pattern*n+k]
-                        error += (measured-magnitude)*(measured-magnitude)
+                        let magnitude = (a*a+b*b).squareRoot(), measured = amplitudes[pattern*n+k]
+                        miss[k] = measured-magnitude
                         if magnitude > 0 {
                             let scale = measured/magnitude
                             frp[k] = scale*a-a; fip[k] = scale*b-b
@@ -348,43 +324,47 @@ public enum SingleslicePtychography {
                             frp[k] = measured; fip[k] = 0
                         }
                     }
-                    fft.transform(real: frp, imaginary: fip, inverse: true, scratch: scP.baseAddress!)
-                    for k in 0..<n {
-                        let j = indices[k]
-                        let sk = srp[k], ik = sip[k], fk = frp[k], gk = fip[k]
-                        onrP[j] += sk*fk+ik*gk; oniP[j] += sk*gk-ik*fk
-                        pnP[j] += sk*sk+ik*ik
-                        pnrP[k] += orP[j]*fk+oiP[j]*gk; pniP[k] += orP[j]*gk-oiP[j]*fk
-                        onP[k] += orP[j]*orP[j]+oiP[j]*oiP[j]
-                    }
                 }
-            } } } } } } } } } } } } } } } }
-            if cancelled { throw CancellationError() }
-            let maxPN = pn.max()!, maxON = on.max()!, m = normalizationMinimum
+                fft.transform(real: frp, imaginary: fip, inverse: true, scratch: work)
+            }, parts: parts.object + parts.probe + 1, add: { range, part in
+                if part == parts.object + parts.probe {      // one running sum over every pixel, as the loop over the positions has it
+                    var sum = error.pointer[0]
+                    for slot in 0..<range.count {
+                        let miss = residual.pointer + slot*stride
+                        for k in 0..<n { sum += miss[k]*miss[k] }
+                    }
+                    error.pointer[0] = sum
+                } else {
+                    sums.add(slots: range.count, part: part, of: parts, patches: patches, object: (or, oi), shifted: (sr, si),
+                             difference: (fr, fi))
+                }
+            })
+            let maxPN = sums.probeIntensity.maximum, maxON = sums.objectIntensity.maximum, m = normalizationMinimum
             func inverse(_ local: Double, _ maximum: Double) -> Double {
                 1/sqrt(1e-16 + pow((1-m)*local,2) + pow(m*maximum,2))
             }
-            let objectBefore = positionCorrection == nil ? ([], []) : (or, oi)
-            for j in or.indices {
-                let s = stepSize * inverse(pn[j],maxPN)
-                or[j] += s*onr[j]; oi[j] += s*oni[j]
+            let objectBefore: ([Double], [Double]) = positionCorrection == nil ? ([], []) : (or.doubles, oi.doubles)
+            for j in 0..<objectCount {
+                let s = stepSize * inverse(sums.probeIntensity.pointer[j],maxPN)
+                or.pointer[j] += s*sums.objectRe.pointer[j]; oi.pointer[j] += s*sums.objectIm.pointer[j]
             }
             if let correction = positionCorrection, let limits = distances {
                 // py4DSTEM corrects the positions with the updated object and before the amplitude cap
                 currentPositions = try positionUpdate(
-                    before: objectBefore, after: (or, oi), objectRows: object.rows, objectColumns: object.columns,
-                    probeSpectrum: (psr, psi), rows: probe.rows, columns: probe.columns, fft: fft, amplitudes: amplitudes,
+                    before: objectBefore, after: (or.doubles, oi.doubles), objectRows: object.rows, objectColumns: object.columns,
+                    probeSpectrum: spectrum, rows: probe.rows, columns: probe.columns, fft: fft, amplitudes: amplitudes,
                     positions: currentPositions, initial: positions, stepSize: correction.stepSize, limits: limits,
                     isCancelled: isCancelled)
             }
-            if constrainObjectAmplitude || purePhaseObject { for j in or.indices {
-                let amplitude = (or[j]*or[j]+oi[j]*oi[j]).squareRoot()
+            if constrainObjectAmplitude || purePhaseObject { for j in 0..<objectCount {
+                let or = or.pointer + j, oi = oi.pointer + j
+                let amplitude = (or.pointee*or.pointee+oi.pointee*oi.pointee).squareRoot()
                 let a = purePhaseObject ? 1 : min(amplitude,1)
-                if amplitude > 0 { let scale = a/amplitude; or[j] *= scale; oi[j] *= scale } else { or[j] = a; oi[j] = 0 }
+                if amplitude > 0 { let scale = a/amplitude; or.pointee *= scale; oi.pointee *= scale } else { or.pointee = a; oi.pointee = 0 }
             } }
             if !fixProbe { for k in 0..<n {
-                let s = stepSize * inverse(on[k],maxON)
-                pr[k] += s*pnr[k]; pi[k] += s*pni[k]
+                let s = stepSize * inverse(sums.objectIntensity.pointer[k],maxON)
+                pr[k] += s*sums.probeRe.pointer[k]; pi[k] += s*sums.probeIm.pointer[k]
             }
             if fixProbeCenterOfMass { centerOfMassConstraint(&pr,&pi,fft) }
             if fixProbeAperture { apertureConstraint(&pr,&pi,fft,aperture:initialAperture) }
@@ -399,10 +379,10 @@ public enum SingleslicePtychography {
                 let mean = (currentPositions.reduce(0) { $0 + $1.row } / Double(count), currentPositions.reduce(0) { $0 + $1.column } / Double(count))
                 currentPositions = currentPositions.map { PtychographyPosition(row: $0.row - (mean.0 - initialMean.0), column: $0.column - (mean.1 - initialMean.1)) }
             }
-            errors.append(error/intensity)
+            errors.append(error.pointer[0]/intensity)
             progress?(iteration + 1, iterations)
         }
-        return try Result(object:PtychographyArray(rows:object.rows,columns:object.columns,real:or,imaginary:oi),
+        return try Result(object:PtychographyArray(rows:object.rows,columns:object.columns,real:or.doubles,imaginary:oi.doubles),
                           probe:PtychographyArray(rows:probe.rows,columns:probe.columns,real:pr,imaginary:pi),errors:errors,
                           positions:currentPositions)
     }
@@ -414,46 +394,59 @@ private func positionUpdate(before: ([Double], [Double]), after: ([Double], [Dou
                             probeSpectrum: ([Double], [Double]), rows: Int, columns: Int, fft: FFT2D, amplitudes: [Double],
                             positions: [PtychographyPosition], initial: [PtychographyPosition], stepSize: Double,
                             limits: (update: Double, total: Double), isCancelled: (() -> Bool)?) throws -> [PtychographyPosition] {
-    let n = rows * columns
-    func wrapped(_ v: Int, _ n: Int) -> Int { let m = v % n; return m < 0 ? m+n : m }
-    var out = positions
-    for pattern in positions.indices {
-        if pattern & 3 == 0 { try checkCancelled(isCancelled) }
-        let position = positions[pattern]
-        let rr = Int(position.row.rounded(.toNearestOrEven)), cc = Int(position.column.rounded(.toNearestOrEven))
-        let dr = position.row - Double(rr), dc = position.column - Double(cc)
-        var sr = probeSpectrum.0, si = probeSpectrum.1
-        for r in 0..<rows { for c in 0..<columns {
-            let k = r*columns+c
-            let phase = -2 * Double.pi * (frequency(r,rows)*dr + frequency(c,columns)*dc)
-            let cosine = cos(phase), sine = sin(phase)
-            sr[k] = probeSpectrum.0[k]*cosine - probeSpectrum.1[k]*sine; si[k] = probeSpectrum.0[k]*sine + probeSpectrum.1[k]*cosine
+    let n = rows * columns, count = positions.count
+    // per position: the shifted probe and three far fields; 5 sums of the normal equations are kept for every position
+    let batches = PositionBatches(count: count, bytesPerPosition: 96 * n, maxBytes: PositionBatches.maxBytes / 2), stride = PositionBatches.stride(n)
+    let waves = OwnedBuffer<Double>(8 * stride * batches.workers), scratch = OwnedBuffer<Double>(fft.usesDFT ? 4 * n * batches.workers : 0)
+    let normal = OwnedBuffer<Double>(5 * count)
+    let patches = PatchIndices(slots: 3 * batches.workers, rows: rows, columns: columns, objectRows: objectRows, objectColumns: objectColumns)
+    defer { waves.free(); scratch.free(); normal.free(); patches.free() }
+    let rowFrequency = (0..<rows).map { frequency($0, rows) }, columnFrequency = (0..<columns).map { frequency($0, columns) }
+    try batches.run(isCancelled: isCancelled, transform: { pattern, _, worker in
+        let centre = nearestPixel(positions[pattern])
+        let sr = waves.pointer + 8 * stride * worker, si = sr + stride, work = scratch.pointer + (fft.usesDFT ? worker * 4 * n : 0)
+        probeSpectrum.0.withUnsafeBufferPointer { re in probeSpectrum.1.withUnsafeBufferPointer { im in
+            for r in 0..<rows { for c in 0..<columns {
+                let k = r*columns+c
+                let phase = -2 * Double.pi * (rowFrequency[r]*centre.rowFraction + columnFrequency[c]*centre.columnFraction)
+                let cosine = cos(phase), sine = sin(phase)
+                sr[k] = re[k]*cosine - im[k]*sine; si[k] = re[k]*sine + im[k]*cosine
+            } }
         } }
-        fft.transform(&sr, &si, inverse: true)
-        /// The far field of the shifted probe times the object patch read `(rowStep, columnStep)` further.
-        func farField(_ object: ([Double], [Double]), _ rowStep: Int, _ columnStep: Int) -> ([Double], [Double]) {
-            var fr = [Double](repeating: 0, count: n), fi = fr
-            for r in 0..<rows {
-                let rowOffset = r < (rows+1)/2 ? r : r-rows
-                let base = wrapped(rr+rowStep+rowOffset, objectRows) * objectColumns
-                for c in 0..<columns {
-                    let colOffset = c < (columns+1)/2 ? c : c-columns
-                    let j = base + wrapped(cc+columnStep+colOffset, objectColumns), k = r*columns+c
-                    fr[k] = sr[k]*object.0[j] - si[k]*object.1[j]; fi[k] = sr[k]*object.1[j] + si[k]*object.0[j]
-                }
-            }
-            fft.transform(&fr, &fi, inverse: false)
+        fft.transform(real: sr, imaginary: si, inverse: true, scratch: work)
+        /// Far field `index`: the shifted probe times the object patch read `(rowStep, columnStep)` further.
+        func farField(_ index: Int, _ object: ([Double], [Double]), _ rowStep: Int, _ columnStep: Int)
+            -> (UnsafeMutablePointer<Double>, UnsafeMutablePointer<Double>) {
+            let fr = sr + (2 + 2 * index) * stride, fi = fr + stride, slot = 3 * worker + index
+            patches.set(slot: slot, row: centre.row + rowStep, column: centre.column + columnStep)
+            let rowOf = patches.rowPointer(slot: slot), columnOf = patches.columnPointer(slot: slot)
+            object.0.withUnsafeBufferPointer { or in object.1.withUnsafeBufferPointer { oi in
+                for r in 0..<rows { for c in 0..<columns {
+                    let j = rowOf[r]*objectColumns + columnOf[c], k = r*columns+c
+                    fr[k] = sr[k]*or[j] - si[k]*oi[j]; fi[k] = sr[k]*oi[j] + si[k]*or[j]
+                } }
+            } }
+            fft.transform(real: fr, imaginary: fi, inverse: false, scratch: work)
             return (fr, fi)
         }
-        let f = farField(before, 0, 0), fdx = farField(after, 1, 0), fdy = farField(after, 0, 1)
+        let f = farField(0, before, 0, 0), fdx = farField(1, after, 1, 0), fdy = farField(2, after, 0, 1)
         var axx = 0.0, axy = 0.0, ayy = 0.0, bx = 0.0, by = 0.0
-        for k in 0..<n {
-            let measured = amplitudes[pattern*n+k]
-            let difference = measured*measured - (f.0[k]*f.0[k] + f.1[k]*f.1[k])
-            let dx = 2 * ((f.0[k]-fdx.0[k])*f.0[k] + (f.1[k]-fdx.1[k])*f.1[k])
-            let dy = 2 * ((f.0[k]-fdy.0[k])*f.0[k] + (f.1[k]-fdy.1[k])*f.1[k])
-            axx += dx*dx; axy += dx*dy; ayy += dy*dy; bx += dx*difference; by += dy*difference
+        amplitudes.withUnsafeBufferPointer { amplitudes in
+            for k in 0..<n {
+                let measured = amplitudes[pattern*n+k]
+                let difference = measured*measured - (f.0[k]*f.0[k] + f.1[k]*f.1[k])
+                let dx = 2 * ((f.0[k]-fdx.0[k])*f.0[k] + (f.1[k]-fdx.1[k])*f.1[k])
+                let dy = 2 * ((f.0[k]-fdy.0[k])*f.0[k] + (f.1[k]-fdy.1[k])*f.1[k])
+                axx += dx*dx; axy += dx*dy; ayy += dy*dy; bx += dx*difference; by += dy*difference
+            }
         }
+        let out = normal.pointer + 5 * pattern
+        out[0] = axx; out[1] = axy; out[2] = ayy; out[3] = bx; out[4] = by
+    }, parts: 0, add: { _, _ in })
+    var out = positions
+    for pattern in positions.indices {
+        let position = positions[pattern], sums = normal.pointer + 5 * pattern
+        let axx = sums[0], axy = sums[1], ayy = sums[2], bx = sums[3], by = sums[4]
         let determinant = axx*ayy - axy*axy
         var u0 = 0.0, u1 = 0.0
         if determinant != 0, determinant.isFinite {
@@ -472,6 +465,25 @@ private func positionUpdate(before: ([Double], [Double]), after: ([Double], [Dou
         out[pattern] = PtychographyPosition(row: row, column: column)
     }
     return out
+}
+
+/// The probe's spectrum times `exp(-2 pi i (f_r dr + f_c dc))`, a product of a row and a column ramp.
+private func shiftProbe(_ spectrum: ([Double], [Double]), _ rowFrequency: [Double], _ columnFrequency: [Double],
+                        _ dr: Double, _ dc: Double, into sr: UnsafeMutablePointer<Double>, _ si: UnsafeMutablePointer<Double>) {
+    let columns = columnFrequency.count
+    let columnPhase = columnFrequency.map { -2 * Double.pi * $0 * dc }
+    let columnCos = columnPhase.map { cos($0) }, columnSin = columnPhase.map { sin($0) }
+    spectrum.0.withUnsafeBufferPointer { re in spectrum.1.withUnsafeBufferPointer { im in
+        for r in rowFrequency.indices {
+            let a = -2 * Double.pi * rowFrequency[r] * dr
+            let rc = cos(a), rs = sin(a), base = r*columns
+            for c in 0..<columns {
+                let cosine = rc*columnCos[c]-rs*columnSin[c], sine = rs*columnCos[c]+rc*columnSin[c]
+                let a = re[base+c], b = im[base+c]
+                sr[base+c] = a*cosine-b*sine; si[base+c] = a*sine+b*cosine
+            }
+        }
+    } }
 }
 
 func frequency(_ k: Int, _ n: Int) -> Double { Double(k < (n+1)/2 ? k : k-n)/Double(n) }

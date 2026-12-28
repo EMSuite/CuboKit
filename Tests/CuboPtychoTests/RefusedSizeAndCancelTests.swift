@@ -101,12 +101,14 @@ private final class Log: @unchecked Sendable {
         }
     }
 
-    /// Per iteration the engine asks 1 + 2 times (before it, and before every fourth of 5 patterns), the position update 2 more.
+    /// Per iteration the engine asks 1 + 2 times (before it, and before each batch, here 4 of the 5 patterns), the position update 2 more.
     @Test func positionUpdate() throws {
         let s = try start()
-        try check("position correction", minimumQuestions: 15) {
-            try SingleslicePtychography.reconstruct(amplitudes: s.amplitudes, positions: positions, object: s.object, probe: s.probe, iterations: 3,
-                                                    positionCorrection: .init(), isCancelled: $0, progress: $1).errors
+        try PositionBatches.$fixedSizes.withValue(.init(batch: 4, workers: 2)) {
+            try check("position correction", minimumQuestions: 15) {
+                try SingleslicePtychography.reconstruct(amplitudes: s.amplitudes, positions: positions, object: s.object, probe: s.probe, iterations: 3,
+                                                        positionCorrection: .init(), isCancelled: $0, progress: $1).errors
+            }
         }
     }
 
