@@ -50,7 +50,7 @@ struct GraphFFTProbe {
             print(String(format: "FFTPROBE %dx%d %@ x%d | MPSGraph worst %.2e rms %.2e | vDSP Float worst %.2e rms %.2e | same bits %@ | %.2f ms",
                          rows, columns, inverse ? "inverse" : "forward", Self.batch, graphWorst, graphMean, cpuWorst, cpuMean,
                          sameBits ? "yes" : "no", times[2]))
-            fflush(stdout)      // the lines so far survive a length that ends the program
+            fflush(nil)      // the lines so far survive a length that ends the program
             #expect(first.allSatisfy { $0.isFinite }, "\(rows)x\(columns)")
             #expect(graphMean < 1e-5, "\(rows)x\(columns): not a Fourier transform of this length")
         }

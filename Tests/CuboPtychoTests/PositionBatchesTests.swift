@@ -9,8 +9,8 @@ import Testing
     typealias Sizes = PositionBatches.Sizes
     static let sizes = [Sizes(batch: 2, workers: 2), Sizes(batch: 5, workers: 3), Sizes(batch: 7, workers: 16), Sizes(batch: 100, workers: 4), nil]
 
-    /// Detectors that take every path of the transforms: 12 x 18 and 13 x 15 go through Bluestein in at least one direction, the
-    /// second with an odd number of pixels, so that the buffers of two positions are not neighbours; 16 x 48 runs on vDSP's DFT.
+    /// Detectors that take every path of the transforms: 12 x 18 and 13 x 15 go through Bluestein, and their
+    /// pixel counts leave a gap between the buffers of two positions; 16 x 48 runs on vDSP's DFT, its buffers without a gap.
     static let detectors = [(12, 18), (13, 15), (16, 48)]
 
     /// 23 positions at fractions of a pixel on a 31 x 50 object, whose patches overlap and wrap around.

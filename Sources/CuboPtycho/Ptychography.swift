@@ -218,9 +218,9 @@ public enum SingleslicePtychography {
     /// (py4DSTEM raises). The corrected positions are in `Result.positions`.
     ///
     /// The positions are transformed on every core, a batch at a time (at most four per core; the buffers take at most 256 MB, unless a
-    /// single position needs more), and added up in
-    /// scan order: the result does not depend on the number of cores. `isCancelled` is asked before each batch and throws
-    /// `CancellationError`; `progress` receives `(completedIterations, iterations)` after each iteration.
+    /// single position needs more), and added up in scan order: the result does not depend on the number of cores. `isCancelled` is
+    /// asked before each batch and throws `CancellationError`; `progress` receives `(completedIterations, iterations)` after each
+    /// iteration.
     public static func reconstruct(amplitudes: [Double], positions: [PtychographyPosition],
                                    object: PtychographyArray, probe: PtychographyArray,
                                    iterations: Int = 8, stepSize: Double = 0.5,
