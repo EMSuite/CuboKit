@@ -31,7 +31,7 @@ private final class Log: @unchecked Sendable {
 
     private func originMap() throws -> OriginMap {
         let n = Self.rows * 4
-        let img = { (v: [Double]) in ScanImage(scanRows: Self.rows, scanColumns: 4, values: v, path: .cpu) }
+        let img = { (v: [Double]) in try ScanImage(scanRows: Self.rows, scanColumns: 4, values: v, path: .cpu) }
         return try OriginMap(row: img([Double](repeating: 3.5, count: n)), column: img([Double](repeating: 3.5, count: n)))
     }
 

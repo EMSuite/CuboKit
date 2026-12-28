@@ -231,7 +231,7 @@ import Testing
         let ar = try array("map_ties_ar"), expected = try array("map_ties_maxima")
         var o = StrainBasisOptions()
         o.subpixel = .pixel
-        let h = BraggVectorHistogram(rows: 14, columns: 14, values: ar, origin: .init(row: 6.2, column: 6.4))
+        let h = try BraggVectorHistogram(rows: 14, columns: 14, values: ar, origin: .init(row: 6.2, column: 6.4))
         let dirs = try StrainMapping.chooseBasisVectors(histogram: h, options: o)
         #expect(dirs.maxima.flatMap { [$0.row, $0.column, $0.intensity] } == expected)
         #expect(dirs.maxima.first?.row == 9 && dirs.maxima.first?.column == 9)
@@ -274,8 +274,8 @@ import Testing
         #expect(viaLattice.valid.filter { $0 }.count >= base.valid.filter { $0 }.count - 4)
     }
 
-    @Test func braggVectorsConvertToCentredPeaks() {
-        let v = BraggVectors(scanRows: 1, scanColumns: 2, peaks: [[BraggPeak(row: 10, column: 12, intensity: 3)], []])
+    @Test func braggVectorsConvertToCentredPeaks() throws {
+        let v = try BraggVectors(scanRows: 1, scanColumns: 2, peaks: [[BraggPeak(row: 10, column: 12, intensity: 3)], []])
         let c = StrainMapping.centredPeaks(v, origin: .init(row: 8, column: 9))
         #expect(c == [[StrainPeak(row: 2, column: 3, intensity: 3)], []])
     }
@@ -321,12 +321,12 @@ import Testing
         #expect(throws: StrainMappingError.self) { try hist(mask: [true, true], weights: [1, 1]) }
         #expect(throws: StrainMappingError.self) { try hist(peaks: [[StrainPeak(row: .nan, column: 0, intensity: 1)], []]) }
         // Basis choice: too few maxima, index out of range, a map that is not sampling 1, a degenerate basis.
-        let flat = BraggVectorHistogram(rows: 16, columns: 16, values: [Double](repeating: 0, count: 256), origin: .init(row: 8, column: 8))
+        let flat = try BraggVectorHistogram(rows: 16, columns: 16, values: [Double](repeating: 0, count: 256), origin: .init(row: 8, column: 8))
         #expect(throws: StrainMappingError.self) { _ = try StrainMapping.chooseBasisVectors(histogram: flat) }
         var peaky = [Double](repeating: 0, count: 256)
         for (r, c) in [(4, 4), (4, 10), (10, 4), (10, 10)] { peaky[r * 16 + c] = 1 }
         peaky[8 * 16 + 8] = 2
-        let map = BraggVectorHistogram(rows: 16, columns: 16, values: peaky, origin: .init(row: 8, column: 8))
+        let map = try BraggVectorHistogram(rows: 16, columns: 16, values: peaky, origin: .init(row: 8, column: 8))
         var b = StrainBasisOptions(); b.subpixel = .pixel
         _ = try StrainMapping.chooseBasisVectors(histogram: map, options: b)
         b.indexG2 = 99
@@ -335,7 +335,7 @@ import Testing
         #expect(throws: LatticeStrainError.self) { _ = try StrainMapping.chooseBasisVectors(histogram: map, options: b) }
         b = StrainBasisOptions(); b.subpixel = .pixel; b.sigma = -1
         #expect(throws: StrainMappingError.self) { _ = try StrainMapping.chooseBasisVectors(histogram: map, options: b) }
-        let sampled = BraggVectorHistogram(rows: 16, columns: 16, values: peaky, origin: .init(row: 8, column: 8), sampling: 2)
+        let sampled = try BraggVectorHistogram(rows: 16, columns: 16, values: peaky, origin: .init(row: 8, column: 8), sampling: 2)
         #expect(throws: StrainMappingError.self) { _ = try StrainMapping.chooseBasisVectors(histogram: sampled) }
     }
 

@@ -63,20 +63,20 @@ private func allclose(_ label: String, _ got: [Double], _ want: [Double], rtol: 
 @Suite struct FeaturizationTests {
     // MARK: NumPy RandomState (exact)
 
-    @Test func randomStateDrawsMatchNumPy() {
+    @Test func randomStateDrawsMatchNumPy() throws {
         var r = NumPyRandomState(seed: 12345)
         #expect((0..<5).map { _ in r.randomSample() } == pins.randomState.sample)
         r = NumPyRandomState(seed: 42)
-        #expect((0..<12).map { _ in r.randint(5000) } == pins.randomState.randint)
+        #expect(try (0..<12).map { _ in try r.randint(5000) } == pins.randomState.randint)
         r = NumPyRandomState(seed: 7)
         #expect((0..<9).map { _ in r.standardNormal() } == pins.randomState.normal)
         r = NumPyRandomState(seed: 99)
         let p = [Double](repeating: 1.0 / 17.0, count: 17)
-        #expect((0..<6).map { _ in r.choice(probabilities: p) } == pins.randomState.choice)
+        #expect(try (0..<6).map { _ in try r.choice(probabilities: p) } == pins.randomState.choice)
         r = NumPyRandomState(seed: UInt32.max)
         #expect((0..<3).map { _ in r.randomSample() } == pins.randomState.highSeed)
         r = NumPyRandomState(seed: 0)
-        let drawn = [r.randint(1), r.randint(1)] + (0..<4).map { _ in r.randint(2) } + [r.randint(1 << 32), r.randint(1 << 32)]
+        let drawn = try [r.randint(1), r.randint(1)] + (0..<4).map { _ in try r.randint(2) } + [r.randint(1 << 32), r.randint(1 << 32)]
         #expect(drawn == pins.randomState.randint2)
         r = NumPyRandomState(seed: 31337)
         let long = (0..<400).map { _ in r.randomSample() }

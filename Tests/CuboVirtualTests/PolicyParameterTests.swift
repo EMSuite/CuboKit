@@ -24,7 +24,7 @@ import CuboVirtual
     @Test func testUpsamplingCapIsAParameter() throws {
         var p = [Double](repeating: 0, count: 64)
         p[3 * 8 + 3] = 10; p[3 * 8 + 4] = 6; p[4 * 8 + 3] = 6; p[4 * 8 + 4] = 10
-        let image = DetectorImage(detectorRows: 8, detectorColumns: 8, values: p, path: .cpu)
+        let image = try DetectorImage(detectorRows: 8, detectorColumns: 8, values: p, path: .cpu)
         #expect(throws: CuboVirtualError.self) { try FriedelOrigin.origin(of: image, upsampleFactor: 1100) }
         let raised = try FriedelOrigin.origin(of: image, upsampleFactor: 1100, maximumUpsampleFactor: 2048)
         #expect(abs(raised.row - 3.5) <= 1e-6 && abs(raised.column - 3.5) <= 1e-6, "\(raised)")

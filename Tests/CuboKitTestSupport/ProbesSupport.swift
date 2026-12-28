@@ -17,7 +17,7 @@ package enum ProbesPins {
     package static func n(_ a: Any?) -> Double { (a as? NSNumber)?.doubleValue ?? Double(a as! String)! }
     package static func realIsPresent(_ name: String) -> Bool { Fixtures.realDataHas("\(name)-s4-pins.json") }
     package static func image(_ v: [Double], _ rows: Int, _ columns: Int) -> DetectorImage {
-        DetectorImage(detectorRows: rows, detectorColumns: columns, values: v, path: .cpu)
+        try! DetectorImage(detectorRows: rows, detectorColumns: columns, values: v, path: .cpu)
     }
     package static func map(_ r: [Double], _ c: [Double], _ shape: CubeShape) throws -> OriginMap {
         try OriginMap(row: ScanImage(scanRows: shape.scanRows, scanColumns: shape.scanColumns, values: r, path: .cpu),

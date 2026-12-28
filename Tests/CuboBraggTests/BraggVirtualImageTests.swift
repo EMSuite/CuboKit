@@ -43,8 +43,8 @@ private func detector(_ c: CasePin) -> BraggVirtualDetector {
 }
 
 @Suite struct BraggVirtualImageTests {
-    @Test func virtualImagesMatchPy4DSTEM() {
-        let vectors = BraggVectors(scanRows: pin.scan[0], scanColumns: pin.scan[1],
+    @Test func virtualImagesMatchPy4DSTEM() throws {
+        let vectors = try BraggVectors(scanRows: pin.scan[0], scanColumns: pin.scan[1],
                                    peaks: pin.peaks.map { $0.map { BraggPeak(row: $0[0], column: $0[1], intensity: $0[2]) } })
         for c in pin.cases {
             let image = vectors.virtualImage(detector: detector(c))
@@ -62,13 +62,13 @@ private func detector(_ c: CasePin) -> BraggVirtualDetector {
         #expect(pin.cases.contains { $0.image.contains(0) && $0.image.contains { $0 > 0 } })
     }
 
-    @Test func aPlantedDiskIsFoundInItsAnnulus() {
+    @Test func aPlantedDiskIsFoundInItsAnnulus() throws {
         // One bright peak at radius 10 from the centre (32, 32) at one position, a dim one at radius 25 at another.
         let rows = 3, columns = 4
         var peaks = [[BraggPeak]](repeating: [], count: rows * columns)
         peaks[5] = [BraggPeak(row: 32, column: 42, intensity: 7), BraggPeak(row: 32, column: 32, intensity: 100)]
         peaks[6] = [BraggPeak(row: 7, column: 32, intensity: 2)]
-        let v = BraggVectors(scanRows: rows, scanColumns: columns, peaks: peaks)
+        let v = try BraggVectors(scanRows: rows, scanColumns: columns, peaks: peaks)
         let centre = BraggDetectorCenter(row: 32, column: 32)
         let ring = v.virtualImage(detector: .annulus(center: centre, inner: 5, outer: 15))
         #expect(ring.values.enumerated().allSatisfy { $0.offset == 5 ? $0.element == 7 : $0.element == 0 })

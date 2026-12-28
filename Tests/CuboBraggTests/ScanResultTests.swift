@@ -16,7 +16,7 @@ import Testing
             let dr = Double(min(r, size - r)), dc = Double(min(c, size - c))
             v[r * size + c] = exp(-(dr * dr + dc * dc) / (2 * 2.0 * 2.0))
         } }
-        return DetectorImage(detectorRows: size, detectorColumns: size, values: v, path: .cpu)
+        return try! DetectorImage(detectorRows: size, detectorColumns: size, values: v, path: .cpu)
     }
 
     /// 4 × 3 scan, disks planted at position-dependent places; pattern `nan` carries a NaN pixel.
@@ -64,7 +64,7 @@ import Testing
         let healthy = try await BraggDisks.detectAll(in: Self.cube(), kernel: Self.kernel(), options: Self.options, tiling: .rows(1))
         let r = try await BraggDisks.scan(in: cube, kernel: Self.kernel(), options: Self.options, tiling: .rows(1),
                                           failurePolicy: .recordEmpty, isCancelled: { false }, progress: { _ in },
-                                          forcedFailures: [4, 9])
+                                          forcedFailures: [4: .nonFiniteRefinement, 9: .nonFiniteRefinement])
         #expect(r.failedPositions == [4, 9])
         #expect(r.firstFailure == CuboBraggError.nonFiniteRefinement.localizedDescription)
         for p in 0..<12 where p != 4 && p != 9 && p != 7 { #expect(r.vectors.peaks[p] == healthy.peaks[p]) }
@@ -73,7 +73,14 @@ import Testing
         await #expect(throws: CuboBraggError.nonFiniteRefinement) {
             _ = try await BraggDisks.scan(in: cube, kernel: Self.kernel(), options: Self.options, tiling: .rows(1),
                                           failurePolicy: .throwOnFirst, isCancelled: { false }, progress: { _ in },
-                                          forcedFailures: [9])
+                                          forcedFailures: [9: .nonFiniteRefinement])
+        }
+        // The pattern's own error comes out, not one name for all of them; the lowest failed position's when several fail (#91).
+        let cause = CuboBraggError.shapeMismatch("the pattern of position 4")
+        await #expect(throws: cause) {
+            _ = try await BraggDisks.scan(in: cube, kernel: Self.kernel(), options: Self.options, tiling: .rows(2),
+                                          failurePolicy: .throwOnFirst, isCancelled: { false }, progress: { _ in },
+                                          forcedFailures: [4: cause, 5: .nonFiniteRefinement])
         }
     }
 
