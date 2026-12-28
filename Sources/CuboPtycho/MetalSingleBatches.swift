@@ -9,7 +9,7 @@
 //    project   the measured amplitude in place of the far field's, minus the far field; the residual of every row
 //    inverse   the difference wave
 //
-//  The transforms are MPSGraph's, the rest kernels compiled from the source below in Metal's safe math mode. The CPU adds a finished
+//  The transforms are MPSGraph's, the rest kernels compiled from the source below in Metal's safe math mode with its precise functions. The CPU adds a finished
 //  batch to the sums, in scan order as the CPU engine does, while the GPU works on the next one: adding on the GPU would need atomic
 //  operations, whose order, and with it the last digits, changes from run to run.
 //
@@ -42,6 +42,7 @@ private final class MetalPtychography: @unchecked Sendable {
         self.queue = queue
         let options = MTLCompileOptions()
         options.mathMode = .safe
+        options.mathFloatingPointFunctions = .precise
         let library = try device.makeLibrary(source: Self.source, options: options)
         func pipeline(_ name: String) throws -> any MTLComputePipelineState {
             guard let function = library.makeFunction(name: name) else { throw CuboVirtualError.metal("no function \(name)") }
@@ -155,19 +156,24 @@ final class MetalSingleBatches: SingleBatches {
         deinit { patches.free() }
     }
 
-    /// Positions per batch: at most 256, and the two sets of buffers at most ``PositionBatches/maxBytes`` unless one position needs more.
+    /// Positions per batch, for pieces of at most `count` positions: at most 256, the two sets of buffers at most
+    /// ``PositionBatches/maxBytes`` unless one position needs more, and no larger than it takes to split a piece evenly, because a batch
+    /// that is not full costs as much as a full one.
     static func batchSize(count: Int, pixels n: Int) -> Int {
         if let fixed = PositionBatches.fixedSizes { return min(fixed.batch, count) }
-        return max(1, min(count, 256, PositionBatches.maxBytes / (2 * 28 * n)))      // three complex fields and the measured amplitudes
+        let most = max(1, min(256, PositionBatches.maxBytes / (2 * 28 * n)))      // three complex fields and the measured amplitudes
+        let batches = (count - 1) / most + 1
+        return (count - 1) / batches + 1
     }
 
-    init(positions: [PtychographyPosition], rows: Int, columns: Int, objectRows: Int, objectColumns: Int) throws {
+    /// `largestPiece` is the most positions one `add` receives.
+    init(positions: [PtychographyPosition], largestPiece: Int, rows: Int, columns: Int, objectRows: Int, objectColumns: Int) throws {
         context = try MetalPtychography.shared.get()
         guard let shapeRows = UInt32(exactly: rows), let shapeColumns = UInt32(exactly: columns), objectRows <= Int(Int32.max) / 2,
               objectColumns <= Int(Int32.max) / 2 else { throw PtychographyError.invalidInput }
         shape = .init(rows: shapeRows, columns: shapeColumns, objectRows: UInt32(objectRows), objectColumns: UInt32(objectColumns))
         self.positions = positions; self.rows = rows; self.columns = columns; n = rows * columns
-        let size = Self.batchSize(count: positions.count, pixels: rows * columns), device = context.device
+        let size = Self.batchSize(count: largestPiece, pixels: rows * columns), device = context.device
         self.size = size
         workers = PositionBatches.fixedSizes?.workers ?? max(ProcessInfo.processInfo.activeProcessorCount, 1)
         parts = (min(objectRows, workers), min(rows, workers))
@@ -184,9 +190,11 @@ final class MetalSingleBatches: SingleBatches {
             descriptor.scalingMode = inverse ? .size : .none
             let input = graph.placeholder(shape: extents, dataType: .complexFloat32, name: nil)
             let output = graph.fastFourierTransform(input, axes: [1, 2], descriptor: descriptor, name: nil)
+            let options = MPSGraphCompilationDescriptor()
+            options.optimizationLevel = .level0      // the GPU alone: the default may place work on the CPU or the Neural Engine
             return graph.compile(with: MPSGraphDevice(mtlDevice: device),
                                  feeds: [input: MPSGraphShapedType(shape: extents, dataType: .complexFloat32)],
-                                 targetTensors: [output], targetOperations: nil, compilationDescriptor: nil)
+                                 targetTensors: [output], targetOperations: nil, compilationDescriptor: options)
         }
         forward = transform(inverse: false); inverse = transform(inverse: true)
     }
@@ -199,14 +207,16 @@ final class MetalSingleBatches: SingleBatches {
 
     func add(_ range: Range<Int>, amplitudes: UnsafePointer<Float>, object: (re: OwnedBuffer<Float>, im: OwnedBuffer<Float>),
              to sums: UpdateSums<Float>, errors: OwnedBuffer<Float>, check: () throws -> Void) throws {
-        typealias Work = (positions: Range<Int>, set: Buffers, commands: MPSCommandBuffer)
+        typealias Work = (positions: Range<Int>, set: Buffers, commands: [any MTLCommandBuffer])
         var running: Work?
-        defer { running?.commands.waitUntilCompleted() }      // an error leaves no batch behind that still writes
+        defer { running?.commands.forEach { $0.waitUntilCompleted() } }      // an error leaves no batch behind that still writes
         func finish(_ work: Work) throws {
-            work.commands.waitUntilCompleted()
-            if let error = work.commands.error { throw CuboVirtualError.metal(error.localizedDescription) }
-            guard work.commands.status == .completed else {
-                throw CuboVirtualError.metal("command buffer status \(work.commands.status.rawValue)")
+            for commands in work.commands {
+                commands.waitUntilCompleted()
+                if let error = commands.error { throw CuboVirtualError.metal(error.localizedDescription) }
+                guard commands.status == .completed else {
+                    throw CuboVirtualError.metal("command buffer status \(commands.status.rawValue)")
+                }
             }
             collect(work.positions, work.set, object: object, sums, errors)
         }
@@ -217,10 +227,10 @@ final class MetalSingleBatches: SingleBatches {
             try autoreleasepool {
                 fill(set, batch, amplitudes + (first - range.lowerBound) * n)
                 let commands = MPSCommandBuffer(from: context.queue)
-                try encode(set, commands)
+                let parts = try encode(set, commands)
                 commands.commit()
                 let previous = running
-                running = (batch, set, commands)
+                running = (batch, set, parts)
                 if let previous { try finish(previous) }
             }
             first = batch.upperBound; turn += 1
@@ -248,14 +258,23 @@ final class MetalSingleBatches: SingleBatches {
         }
     }
 
-    private func encode(_ set: Buffers, _ commands: MPSCommandBuffer) throws {
+    /// Encodes a batch and returns the command buffers it went into, in order. MPSGraph may commit what is encoded so far and go on in a
+    /// new buffer; `commands` then speaks for the last one only, and a failure of an earlier one would pass unseen.
+    private func encode(_ set: Buffers, _ commands: MPSCommandBuffer) throws -> [any MTLCommandBuffer] {
+        var parts = [commands.rootCommandBuffer]
+        func transform(_ executable: MPSGraphExecutable, _ input: MPSGraphTensorData, _ output: MPSGraphTensorData) {
+            _ = executable.encode(to: commands, inputs: [input], results: [output], executionDescriptor: nil)
+            let root = commands.rootCommandBuffer
+            if root !== parts[parts.count - 1] { parts.append(root) }
+        }
         let pixels = MTLSize(width: columns, height: rows, depth: size), lines = MTLSize(width: rows, height: size, depth: 1)
         try dispatch(commands, context.ramp, [spectrum, set.ramps, set.wave], pixels)
-        _ = inverse.encode(to: commands, inputs: [set.waveData], results: [set.shiftedData], executionDescriptor: nil)
+        transform(inverse, set.waveData, set.shiftedData)
         try dispatch(commands, context.exit, [set.shifted, object, set.centres, set.wave], pixels)
-        _ = forward.encode(to: commands, inputs: [set.waveData], results: [set.resultData], executionDescriptor: nil)
+        transform(forward, set.waveData, set.resultData)
         try dispatch(commands, context.project, [set.result, set.measured, set.wave, set.residuals], lines)
-        _ = inverse.encode(to: commands, inputs: [set.waveData], results: [set.resultData], executionDescriptor: nil)
+        transform(inverse, set.waveData, set.resultData)
+        return parts
     }
 
     /// One kernel over `threads`, its buffers in order and the shape after them.

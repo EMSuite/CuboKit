@@ -90,9 +90,13 @@ struct MetalSingleTests {
     }
 
     @Test func theBatchFollowsTheMemory() {
-        #expect(MetalSingleBatches.batchSize(count: 10_000, pixels: 64 * 64) == 256)
+        #expect(MetalSingleBatches.batchSize(count: 10_240, pixels: 64 * 64) == 256)
+        #expect(MetalSingleBatches.batchSize(count: 257, pixels: 64 * 64) == 129)      // two batches alike, not 256 and 1
         #expect(MetalSingleBatches.batchSize(count: 40, pixels: 64 * 64) == 40)
-        #expect(MetalSingleBatches.batchSize(count: 10_000, pixels: 256 * 256) == PositionBatches.maxBytes / (56 * 256 * 256))
+        #expect(MetalSingleBatches.batchSize(count: 73, pixels: 256 * 256) == 73)      // 256 MB are 73 positions
+        #expect(MetalSingleBatches.batchSize(count: 146, pixels: 256 * 256) == 73)
+        #expect(MetalSingleBatches.batchSize(count: 147, pixels: 256 * 256) == 49)
+        #expect(MetalSingleBatches.batchSize(count: 1, pixels: 64 * 64) == 1)
         #expect(MetalSingleBatches.batchSize(count: 10_000, pixels: 4096 * 4096) == 1)
     }
 

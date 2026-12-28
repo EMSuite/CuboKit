@@ -505,7 +505,7 @@ parked for later. Speed against py4DSTEM is in `docs/benchmarks.md`.
   1024 x 1024 one).
 - **Ptychography on a scan that does not fit in memory.** `PtychographyPreparation.amplitudeStream` holds the amplitudes as Float32 (half
   of the Double stack) up to a byte limit; past it `reconstructSingle` makes them again from the cube in every iteration, a tile at a
-  time, and gives the same bits. 160 x 160 positions of 128 x 128 (Linux, bilinear, one iteration): 0.19 GB at the peak streamed, 1.7 GB
+  time, and gives the same bits on the CPU path. 160 x 160 positions of 128 x 128 (Linux, bilinear, one iteration): 0.19 GB at the peak streamed, 1.7 GB
   held, 5.0 GB from the Double array. Each iteration then also reads the file and shifts every pattern,
   on fewer cores at large detectors (1024 x 1024 three). The Double, multislice and
   mixed-state engines and position correction still need the whole stack.
@@ -514,9 +514,14 @@ parked for later. Speed against py4DSTEM is in `docs/benchmarks.md`.
   tolerances of the CPU path: object 1e-4 and probe 1e-5 absolute, errors 1e-5 relative (1e-4 at fractional positions). MPSGraph's
   Fourier transform is up to about four times less exact than vDSP's in Float32 (root mean square 2e-7 to 1.2e-6 of the pattern's,
   measured on 13 x 26 to 512 x 512). The same input gives the same bits on one machine; another batch size or another GPU may change
-  the last digits, as the CPU path's do not. The CPU stays the default. In Float32, on either path, pixels whose far field all but
-  vanishes take their phase from rounding; a smooth probe on an empty starting object has many, and there the object differs from
-  the Double path's by a few 1e-3.
+  the last digits, as the CPU path's do not. The CPU stays the default.
+- **Ptychography in Float32 from an object of ones.** The tolerances above hold as long as the far fields do not vanish. On the usual start,
+  a probe with an aperture on an object of ones, the far field outside the aperture is rounding noise, and the projection gives the
+  measured amplitude there a phase that is noise too, on every path, the Double one included. The reconstructions then go different
+  ways. On 64 positions of a weak phase object (64 x 64 pixels, Linux) the Float32 CPU path and the Double path differ by up to 0.02 in the
+  object after one iteration and 0.06 after twenty, by up to 6e-3 in the probe, and by less than 1 % in the error. The Metal path is
+  expected to differ about as much (on a stand-in for its transform: 0.06, 6e-3 and 3 %); none of the three is the right one.
+  `PtychoSingleBench` prints these numbers.
 - **Double FFT on lengths vDSP does not take** (Bluestein: padded parallax sizes, ptychography detectors such as 165) is bound
   by vDSP's Double FFT; a vectorised Bluestein on vDSP's DFT measured 1.1x and was not kept. Float32 callers use
   `ParallaxFourierShifter.shiftedSingle` and single-slice ptychography `.single`, which take every size. The hot-pixel mean

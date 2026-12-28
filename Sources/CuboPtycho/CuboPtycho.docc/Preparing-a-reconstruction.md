@@ -28,9 +28,11 @@ whole preparation of a cube in one call: amplitudes, positions, object shape and
 For a scan whose amplitudes do not fit in memory, `PtychographyPreparation.prepareStream` takes the same inputs and returns a
 ``PreparedPtychographyStream``. Its ``PtychographyAmplitudeStream`` holds the amplitudes as Float32 up to `memoryLimit` bytes and makes
 them again from the cube, a tile at a time, past it. `SingleslicePtychography.reconstructSingle` takes the stream and gives the same
-result either way.
+result either way on the CPU.
 
-`reconstructSingle` takes `path: .metal` to run its transforms on the GPU. It agrees with the Double path within the same tolerances
-as on the CPU, and throws where there is no Metal device: `VirtualDiffraction.metalIsAvailable` of CuboVirtual says so in advance.
+`reconstructSingle` takes `path: .metal` to run its transforms on the GPU (`import CuboVirtual` for the path). It throws where it cannot
+run there; `VirtualDiffraction.metalIsAvailable` says in advance whether there is a Metal device at all. Both Float32 paths agree with
+the Double path as long as the far fields do not vanish. From an object of ones they do outside the aperture, and the reconstructions
+of the three paths then differ visibly.
 
 What the module does and does not provide is listed in <doc:Scope>.

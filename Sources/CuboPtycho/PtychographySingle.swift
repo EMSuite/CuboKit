@@ -4,7 +4,8 @@ import CuboVirtual
 import Foundation
 
 /// The arithmetic of a ptychographic engine: `double` is the kit's reference path; `single` runs the heavy loops in Float32
-/// (vDSP's Float DFT, half the memory) and agrees with `double` to 1e-5 relative to the object's scale (the upstream float32 tolerance).
+/// (vDSP's Float DFT, half the memory) and agrees with `double` (object 1e-4, probe 1e-5) as long as the far fields do not vanish;
+/// `SingleslicePtychography.reconstructSingle` says what happens where one does.
 public enum PtychographyPrecision: Sendable, Equatable {
     case double
     case single
@@ -23,9 +24,13 @@ extension SingleslicePtychography {
     /// number of cores. `isCancelled` is asked before each batch and throws `CancellationError`; `progress` receives
     /// `(completedIterations, iterations)` after each iteration. The result is converted to Double.
     ///
-    /// `path: .metal` runs the transforms on the GPU, up to 256 positions at a time, and the CPU adds them up in the same order: the
-    /// result agrees with the Double path within the same tolerances, and repeats to the bit on one machine and version of the system.
+    /// `path: .metal` runs the transforms on the GPU, up to 256 positions at a time, and the CPU adds them up in the same order. It
+    /// repeats to the bit on one machine and version of the system; unlike on the CPU, another batch size may change the last digits.
     /// It throws `CuboVirtualError.noMetalDevice` or `.metal` where it cannot run and never falls back to the CPU.
+    ///
+    /// Both Float32 paths agree with the Double path (object 1e-4, probe 1e-5) as long as the far fields do not vanish. Where one does, as
+    /// outside the aperture on a starting object of ones, its phase is rounding noise on every path, the Double one included: the
+    /// reconstructions then go different ways, and their objects and error curves differ visibly (`docs/parity.md` has numbers).
     public static func reconstructSingle(
         amplitudes: [Float], positions: [PtychographyPosition],
         object: PtychographyArray, probe: PtychographyArray,
@@ -47,7 +52,7 @@ extension SingleslicePtychography {
         guard count > 0, count <= Int.max / n, amplitudes.count == count * n,
               amplitudes.allSatisfy({ $0.isFinite && $0 >= 0 }) else { throw PtychographyError.invalidInput }
         let engine = try SingleEngine(
-            positions: positions, object: object, probe: probe, options: options, errorNormalization: errorNormalization,
+            positions: positions, largestPiece: count, object: object, probe: probe, options: options, errorNormalization: errorNormalization,
             path: path, amplitudeEnergy: { amplitudes.reduce(0) { $0 + Double($1) * Double($1) } })
         for iteration in 0..<iterations {
             try checkCancelled(isCancelled)
@@ -62,8 +67,8 @@ extension SingleslicePtychography {
     }
 
     /// The same reconstruction from a ``PtychographyAmplitudeStream``, whose amplitudes are held as Float32 or, when they do not
-    /// fit in memory, made again from the cube a tile at a time in every iteration. The result is bit identical to that of the
-    /// amplitudes in one array, whatever the tiling. `positions` are in the stream's order, row-major over the scan.
+    /// fit in memory, made again from the cube a tile at a time in every iteration. On the CPU the result is bit identical to that of the
+    /// amplitudes in one array, whatever the tiling; on Metal another tiling may change the last digits. `positions` are in the stream's order, row-major over the scan.
     ///
     /// The pass runs off the caller's actor. `isCancelled` is asked before each tile and each batch of positions and throws
     /// `CancellationError`, as does a cancelled task; `progress` receives `(completedIterations, iterations)` after each iteration.
@@ -88,8 +93,8 @@ extension SingleslicePtychography {
               probe.columns == amplitudes.detectorColumns else { throw PtychographyError.invalidInput }
         return try await withInterruption(isCancelled) {
             let engine = try SingleEngine(
-                positions: positions, object: object, probe: probe, options: options, errorNormalization: errorNormalization,
-                path: path, amplitudeEnergy: { amplitudes.energy })
+                positions: positions, largestPiece: amplitudes.largestTile, object: object, probe: probe, options: options,
+                errorNormalization: errorNormalization, path: path, amplitudeEnergy: { amplitudes.energy })
             for iteration in 0..<iterations {
                 try checkInterrupted()
                 engine.beginIteration()
@@ -136,8 +141,8 @@ private final class SingleEngine {
     private let sums: UpdateSums<Float>, patternErrors: OwnedBuffer<Float>
     private var errors = [Double]()
 
-    /// `amplitudeEnergy` is asked only when the errors are divided by it.
-    init(positions: [PtychographyPosition], object: PtychographyArray, probe: PtychographyArray, options: SingleOptions,
+    /// `amplitudeEnergy` is asked only when the errors are divided by it; `largestPiece` is the most positions one `add` receives.
+    init(positions: [PtychographyPosition], largestPiece: Int, object: PtychographyArray, probe: PtychographyArray, options: SingleOptions,
          errorNormalization: PtychographyErrorNormalization, path: ComputePath, amplitudeEnergy: () -> Double) throws {
         let rows = probe.rows, columns = probe.columns, n = rows * columns, count = positions.count
         guard count > 0, options.areValid(rows: rows, columns: columns), positionsAreUsable(positions),
@@ -152,8 +157,8 @@ private final class SingleEngine {
             batches = CPUSingleBatches(positions: positions, rows: rows, columns: columns, objectRows: object.rows, objectColumns: object.columns)
         case .metal:
             #if canImport(MetalPerformanceShadersGraph)
-            batches = try MetalSingleBatches(positions: positions, rows: rows, columns: columns, objectRows: object.rows,
-                                             objectColumns: object.columns)
+            batches = try MetalSingleBatches(positions: positions, largestPiece: largestPiece, rows: rows, columns: columns,
+                                             objectRows: object.rows, objectColumns: object.columns)
             #else
             throw CuboVirtualError.noMetalDevice
             #endif

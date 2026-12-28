@@ -115,8 +115,8 @@ See `docs/parallax-alignment.md` for fixture provenance, supported inputs and nu
   asserted against.
 - **CPU reference, Metal within a stated tolerance.** `.cpu` is the default and the reference. `.metal` is checked
   against it to a tolerance fixed before the code was written (relative 1e-5 for sums, the maximum pattern bit for bit). There is no
-  automatic choice of path: a number never depends on the hardware unless the caller asks for `.metal`, and every result
-  records the path that made it.
+  automatic choice of path: a number never depends on the hardware unless the caller asks for `.metal`, and every virtual
+  image, pattern and centre of mass records the path that made it. Single-slice ptychography on Metal is held to the Double path.
 - **Agreement with py4DSTEM is not validation.** It shows the port follows the definition. Truth is a closed form, a hand
   count or a planted cube, and the tests use those too. Nothing here is validated on a microscope.
 
@@ -129,6 +129,7 @@ See `docs/parallax-alignment.md` for fixture provenance, supported inputs and nu
 | Eager against lazy, any tiling | bit for bit | the same bits for the image; the mean within 1e-5 |
 | Centre of mass, probe size | 0.0 px difference from py4DSTEM's definition evaluated in Double on five real cubes; the probe size bit for bit against py4DSTEM | within 1.9e-10 px (for patterns whose weighted sum is not tiny) |
 | Median and selected patterns, beamstop masks, origins with a mask | bit for bit (medians, maxima, masks; the masked mean within 1e-10) | CPU only |
+| Single-slice ptychography | within 2e-6 of py4DSTEM's in Double; in Float32 object 1e-4 and probe 1e-5 of Double, unless the far fields vanish | as in Float32 on the CPU |
 | Friedel origins, vacuum probes, kernels | within 2e-14 px; within 1e-12; within 1e-14 of py4DSTEM's (float64) kernels | CPU only |
 
 The rotation and transpose of the DPC chain equal py4DSTEM's choice and the DPC phase is within 3.3e-12 of maximum of the

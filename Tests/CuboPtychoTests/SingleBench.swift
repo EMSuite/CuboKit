@@ -71,6 +71,47 @@ struct PtychoSingleBench {
                      count, d, d, try best(.cpu, iterations: 1), try best(.metal, iterations: 1), try best(.cpu, iterations: 10), try best(.metal, iterations: 10)))
     }
 
+    /// How far the Float32 paths go from the Double path on the usual start (CuboKit#130): a probe with a hard aperture on an object of
+    /// ones, whose far field outside the aperture is rounding noise, so its phase there differs from path to path. No tolerance holds
+    /// here; the numbers in `docs/parity.md` come from this. 64 whole-pixel positions of a weak phase object on 64 x 64 pixels.
+    @Test func floatPathsOnAnObjectOfOnes() throws {
+        let d = 64, n = d * d, size = 128
+        let probe = try PtychographyProbe.build(rows: d, columns: d, rowSampling: 0.4, columnSampling: 0.4, wavelength: 0.0197, cutoff: 0.02, rolloff: 0,
+                                                defocus: 200)
+        func object(_ phase: (Int, Int) -> Double) throws -> PtychographyArray {
+            let phases = (0..<size * size).map { phase($0 / size, $0 % size) }
+            return try PtychographyArray(rows: size, columns: size, real: phases.map { cos($0) }, imaginary: phases.map { sin($0) })
+        }
+        let truth = try object { r, c in 0.3 * sin(Double(r) / 3) * cos(Double(c) / 4) + 0.2 * sin(Double(r + 2 * c) / 5) }, ones = try object { _, _ in 0 }
+        let positions = (0..<64).map { PtychographyPosition(row: Double(36 + 8 * ($0 / 8)), column: Double(36 + 8 * ($0 % 8))) }
+        let fft = FFT2D(rows: d, columns: d)
+        var amplitudes = [Double]()
+        for p in positions {
+            var re = [Double](repeating: 0, count: n), im = re
+            for r in 0..<d { for c in 0..<d {
+                let j = (Int(p.row) + (r < d / 2 ? r : r - d)) * size + Int(p.column) + (c < d / 2 ? c : c - d), k = r * d + c
+                re[k] = probe.real[k] * truth.real[j] - probe.imaginary[k] * truth.imaginary[j]
+                im[k] = probe.real[k] * truth.imaginary[j] + probe.imaginary[k] * truth.real[j]
+            } }
+            fft.transform(&re, &im, inverse: false)
+            amplitudes += zip(re, im).map { ($0 * $0 + $1 * $1).squareRoot() }
+        }
+        let floats = amplitudes.map { Float($0) }
+        func gap(_ a: [Double], _ b: [Double]) -> Double { zip(a, b).map { abs($0 - $1) }.max()! }
+        for iterations in [1, 5, 20] {
+            let double = try SingleslicePtychography.reconstruct(amplitudes: amplitudes, positions: positions, object: ones, probe: probe, iterations: iterations)
+            var line = String(format: "PTYCHOFLAT %d iterations: error Double %.5f", iterations, double.errors.last!)
+            for path in VirtualDiffraction.metalIsAvailable ? [ComputePath.cpu, .metal] : [.cpu] {
+                let single = try SingleslicePtychography.reconstructSingle(amplitudes: floats, positions: positions, object: ones, probe: probe,
+                                                                           iterations: iterations, path: path)
+                line += String(format: " | \(path) error %.5f, largest gap object %.1e, probe %.1e", single.errors.last!,
+                               max(gap(double.object.real, single.object.real), gap(double.object.imaginary, single.object.imaginary)),
+                               max(gap(double.probe.real, single.probe.real), gap(double.probe.imaginary, single.probe.imaginary)))
+            }
+            print(line)
+        }
+    }
+
     /// The amplitudes in one Double array, held as Float32, and made again in every iteration (CuboKit#101): the pass that makes them
     /// and one iteration, on a 32 x 32 scan of 128 x 128 patterns in memory. A file adds the time to read it.
     @Test func heldAndStreamedAmplitudes() async throws {

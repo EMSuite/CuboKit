@@ -38,4 +38,4 @@ conventions and tolerance. `PtychographyPreparation` builds the amplitudes, scan
 starting probe from a `CubeSource`, with py4DSTEM's conventions by default and the app's as named options. Only the Float32
 single-slice engine takes amplitudes that do not fit in memory (``PtychographyAmplitudeStream``) and runs on the GPU (`path: .metal`).
 The Fourier-amplitude and aberration-fitting constraints, position refinement of the mixed-state and multislice engines, the projection schemes,
-batching and acceleration remain future work (`docs/ptycho.md`). Parallax is outside this API.
+batching and accelerated descent remain future work (`docs/ptycho.md`). Parallax is outside this API.
