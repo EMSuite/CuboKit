@@ -18,11 +18,12 @@ public struct PCACovarianceAccumulator: Sendable, Equatable {
     /// Centred scatter Σ (x − mean)(x − mean)ᵀ, `columns × columns` row-major; only the upper triangle is kept.
     var scatter: [Double]
 
-    /// An empty accumulator for rows of `columns` features; `invalidShape` when their covariance would not fit in memory.
-    public init(columns: Int) throws {
+    /// An empty accumulator for rows of `columns` features; `invalidShape` when their covariance needs more than
+    /// `memoryLimit` bytes (half of the memory by default).
+    public init(columns: Int, memoryLimit: Int = Int(clamping: ProcessInfo.processInfo.physicalMemory / 2)) throws {
         guard columns > 0 else { throw EmbeddingError.invalidShape("columns must be positive") }
-        guard isAllocatable(rows: columns, columns: columns) else {
-            throw EmbeddingError.invalidShape("a covariance of \(columns) × \(columns) does not fit in memory")
+        guard isAllocatable(rows: columns, columns: columns, limit: memoryLimit) else {
+            throw EmbeddingError.invalidShape("a covariance of \(columns) × \(columns) does not fit in the \(gigabytes(memoryLimit)) it may take")
         }
         self.columns = columns
         mean = [Double](repeating: 0, count: columns)
@@ -119,7 +120,7 @@ extension PCA {
     ///   - mean: the per-feature mean, length `d`.
     ///   - components: in `1...min(count, d)`.
     ///
-    /// Eigenvalues, ratios and singular values are those of ``fit(_:rows:columns:components:variant:)``, to rounding.
+    /// Eigenvalues, ratios and singular values are those of ``fit(_:rows:columns:components:variant:memoryLimit:)``, to rounding.
     /// The data are not available here, so two fields differ from the in-memory fit: `scores` is empty (project
     /// with ``transform(_:rows:result:)``), and the sign of a component is not scikit-learn's `svd_flip`, which needs
     /// the scores. Each axis is given the provisional sign that makes its largest-magnitude entry positive (the first

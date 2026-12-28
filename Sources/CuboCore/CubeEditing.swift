@@ -22,34 +22,38 @@ public struct EditedCube: Sendable {
 /// py4DSTEM's reshaping and pre-processing of a `DataCube`, on any ``CubeSource``.
 ///
 /// Every edit that reads the cube takes `isCancelled`, polled before each tile (true throws `CancellationError`, as a cancelled
-/// task does), and `progress`, the fraction of scan rows done after each tile; ``setScanShape(of:rows:columns:calibration:)`` has
-/// nothing to report beyond the loading. A result larger than the machine's memory throws ``MemoryCapExceeded``.
+/// task does), and `progress`, the fraction of scan rows done after each tile;
+/// ``setScanShape(of:rows:columns:calibration:memoryLimit:)`` has nothing to report beyond the loading. A result larger than
+/// `memoryLimit` bytes, by default the machine's memory, throws ``MemoryCapExceeded``; the tile being read comes on top.
 public enum CubeEditing {
 
     // MARK: shape
 
     /// `set_scan_shape(rows, columns)`: the same patterns in the same order under a new scan shape. Throws
-    /// `CuboError.invalidShape` unless `rows * columns` equals the scan count.
+    /// `CuboError.invalidShape` unless `rows * columns` equals the scan count. A ``MemoryCube`` is shared, not copied, so
+    /// `memoryLimit` is asked only when another source is loaded.
     public static func setScanShape(of source: some CubeSource, rows: Int, columns: Int,
-                                    calibration: Calibration = Calibration()) async throws -> EditedCube {
+                                    calibration: Calibration = Calibration(),
+                                    memoryLimit: Int = CubeEditing.defaultMemoryLimit) async throws -> EditedCube {
         let s = source.shape
         guard rows > 0, columns > 0, fills(s.scanCount, rows: rows, columns: columns) else { throw CuboError.invalidShape([rows, columns]) }
         let shape = try CubeShape(scanRows: rows, scanColumns: columns, detectorRows: s.detectorRows, detectorColumns: s.detectorColumns)
         // The same elements under a new shape: a MemoryCube is shared as it is, any other source is loaded once (in its stored
         // type when it hands one out).
         let loaded: MemoryCube
-        if let memory = source as? MemoryCube { loaded = memory } else { loaded = try await MemoryCube(loading: source) }
+        if let memory = source as? MemoryCube { loaded = memory } else { loaded = try await MemoryCube(loading: source, memoryLimit: memoryLimit) }
         return EditedCube(cube: try MemoryCube(reshaping: loaded, to: shape), calibration: calibration)
     }
 
     /// `swap_RQ`: the first two axes and the last two trade places, so a `(R, R, Q, Q)` cube becomes `(Q, Q, R, R)`.
     public static func swapScanAndDetector(of source: some CubeSource,
                                            calibration: Calibration = Calibration(),
+                                           memoryLimit: Int = CubeEditing.defaultMemoryLimit,
                                            isCancelled: (@Sendable () -> Bool)? = nil,
                                            progress: (@Sendable (Double) -> Void)? = nil) async throws -> EditedCube {
         let s = source.shape
         let out = try CubeShape(scanRows: s.detectorRows, scanColumns: s.detectorColumns, detectorRows: s.scanRows, detectorColumns: s.scanColumns)
-        try requireMemory(for: out)
+        try requireMemory(for: out, limit: memoryLimit)
         let dc = s.detectorCount
         // Read tile by tile into the output: the result and one tile in memory, not a second copy of the cube.
         let o = try await withInterruption(isCancelled) {
@@ -72,11 +76,12 @@ public enum CubeEditing {
     /// `swap_Rxy`: scan rows and scan columns trade places.
     public static func swapScanAxes(of source: some CubeSource,
                                     calibration: Calibration = Calibration(),
+                                    memoryLimit: Int = CubeEditing.defaultMemoryLimit,
                                     isCancelled: (@Sendable () -> Bool)? = nil,
                                     progress: (@Sendable (Double) -> Void)? = nil) async throws -> EditedCube {
         let s = source.shape
         let out = try CubeShape(scanRows: s.scanColumns, scanColumns: s.scanRows, detectorRows: s.detectorRows, detectorColumns: s.detectorColumns)
-        try requireMemory(for: out)
+        try requireMemory(for: out, limit: memoryLimit)
         let dc = s.detectorCount
         let o = try await withInterruption(isCancelled) {
             var o = [Float](repeating: 0, count: s.elementCount)
@@ -100,11 +105,12 @@ public enum CubeEditing {
     /// `swap_Qxy`: detector rows and detector columns trade places in every pattern.
     public static func swapDetectorAxes(of source: some CubeSource,
                                         calibration: Calibration = Calibration(),
+                                        memoryLimit: Int = CubeEditing.defaultMemoryLimit,
                                         isCancelled: (@Sendable () -> Bool)? = nil,
                                         progress: (@Sendable (Double) -> Void)? = nil) async throws -> EditedCube {
         let s = source.shape
         let out = try CubeShape(scanRows: s.scanRows, scanColumns: s.scanColumns, detectorRows: s.detectorColumns, detectorColumns: s.detectorRows)
-        try requireMemory(for: out)
+        try requireMemory(for: out, limit: memoryLimit)
         return try await perPattern(source, outShape: out, calibration: calibration, isCancelled, progress) { p in
             var o = [Float](repeating: 0, count: p.count)
             for r in 0..<s.detectorRows { for c in 0..<s.detectorColumns { o[c * s.detectorRows + r] = p[r * s.detectorColumns + c] } }
@@ -118,6 +124,7 @@ public enum CubeEditing {
     /// axis; the R pixel size multiplies by `N`. `N = 1` returns the cube. Throws when `N` leaves no scan position.
     public static func binScan(of source: some CubeSource, by factor: Int,
                                calibration: Calibration = Calibration(),
+                               memoryLimit: Int = CubeEditing.defaultMemoryLimit,
                                isCancelled: (@Sendable () -> Bool)? = nil,
                                progress: (@Sendable (Double) -> Void)? = nil) async throws -> EditedCube {
         let s = source.shape
@@ -125,7 +132,7 @@ public enum CubeEditing {
         let outRows = s.scanRows / factor, outColumns = s.scanColumns / factor
         guard outRows > 0, outColumns > 0 else { throw CuboError.invalidView("binning a \(s.scanRows) x \(s.scanColumns) scan by \(factor) leaves nothing") }
         let out = try CubeShape(scanRows: outRows, scanColumns: outColumns, detectorRows: s.detectorRows, detectorColumns: s.detectorColumns)
-        try requireMemory(for: out)
+        try requireMemory(for: out, limit: memoryLimit)
         let dc = s.detectorCount
         // Sums of Double in block order, rounded once; several output rows per read, the output positions on every core.
         let chunkRows = max(1, min(outRows, (32 << 20) / max(1, factor * s.elementsPerScanRow * MemoryLayout<Float>.stride)))
@@ -153,6 +160,7 @@ public enum CubeEditing {
     /// `thin_R(N)`: every `N`-th scan position in both axes, `floor(R / N)` of them; the R pixel size multiplies by `N`.
     public static func thinScan(of source: some CubeSource, by factor: Int,
                                 calibration: Calibration = Calibration(),
+                                memoryLimit: Int = CubeEditing.defaultMemoryLimit,
                                 isCancelled: (@Sendable () -> Bool)? = nil,
                                 progress: (@Sendable (Double) -> Void)? = nil) async throws -> EditedCube {
         let s = source.shape
@@ -160,7 +168,7 @@ public enum CubeEditing {
         let outRows = s.scanRows / factor, outColumns = s.scanColumns / factor
         guard outRows > 0, outColumns > 0 else { throw CuboError.invalidView("thinning a \(s.scanRows) x \(s.scanColumns) scan by \(factor) leaves nothing") }
         let out = try CubeShape(scanRows: outRows, scanColumns: outColumns, detectorRows: s.detectorRows, detectorColumns: s.detectorColumns)
-        try requireMemory(for: out)
+        try requireMemory(for: out, limit: memoryLimit)
         let dc = s.detectorCount
         let o = try await withInterruption(isCancelled) {
             var o = [Float](); o.reserveCapacity(out.elementCount)
@@ -177,7 +185,7 @@ public enum CubeEditing {
 
     // MARK: detector
 
-    /// How ``padDetector(of:_:calibration:isCancelled:progress:)`` is told its size.
+    /// How ``padDetector(of:_:calibration:memoryLimit:isCancelled:progress:)`` is told its size.
     public enum PadSpecification: Sendable, Equatable {
         /// py4DSTEM `pad_factor`: each side gets `round(extent * (factor - 1) / 2)` pixels (NumPy rounds half to even). A factor
         /// below 1 throws.
@@ -191,13 +199,14 @@ public enum CubeEditing {
     /// ``padLeading(rows:columns:specification:)``).
     public static func padDetector(of source: some CubeSource, _ spec: PadSpecification,
                                    calibration: Calibration = Calibration(),
+                                   memoryLimit: Int = CubeEditing.defaultMemoryLimit,
                                    isCancelled: (@Sendable () -> Bool)? = nil,
                                    progress: (@Sendable (Double) -> Void)? = nil) async throws -> EditedCube {
         let s = source.shape
         let (lr, tr, lc, tc) = try padWidths(rows: s.detectorRows, columns: s.detectorColumns, spec)
         let outRows = s.detectorRows + lr + tr, outColumns = s.detectorColumns + lc + tc
         let out = try CubeShape(scanRows: s.scanRows, scanColumns: s.scanColumns, detectorRows: outRows, detectorColumns: outColumns)
-        try requireMemory(for: out)
+        try requireMemory(for: out, limit: memoryLimit)
         return try await perPattern(source, outShape: out, calibration: calibration, isCancelled, progress) { p in
             var o = [Float](repeating: 0, count: outRows * outColumns)
             for r in 0..<s.detectorRows {
@@ -234,7 +243,7 @@ public enum CubeEditing {
         }
     }
 
-    /// How ``resampleDetector(of:_:conserveSums:calibration:isCancelled:progress:)`` is told its size.
+    /// How ``resampleDetector(of:_:conserveSums:calibration:memoryLimit:isCancelled:progress:)`` is told its size.
     public enum ResampleSpecification: Sendable, Equatable {
         /// py4DSTEM `resampling_factor`; the output is `round(extent * factor)` (half to even).
         case factor(rows: Double, columns: Double)
@@ -247,6 +256,7 @@ public enum CubeEditing {
     /// row factor.
     public static func resampleDetector(of source: some CubeSource, _ spec: ResampleSpecification, conserveSums: Bool = false,
                                         calibration: Calibration = Calibration(),
+                                        memoryLimit: Int = CubeEditing.defaultMemoryLimit,
                                         isCancelled: (@Sendable () -> Bool)? = nil,
                                         progress: (@Sendable (Double) -> Void)? = nil) async throws -> EditedCube {
         let s = source.shape
@@ -269,7 +279,7 @@ public enum CubeEditing {
             throw CuboError.invalidView("the resampled size \(outRows) x \(outColumns) has more than \(maximumExtent) pixels along an axis")
         }
         let out = try CubeShape(scanRows: s.scanRows, scanColumns: s.scanColumns, detectorRows: outRows, detectorColumns: outColumns)
-        try requireMemory(for: out)
+        try requireMemory(for: out, limit: memoryLimit)
         let rowPlan = interpolation(inCount: s.detectorRows, outCount: outRows)
         let columnPlan = interpolation(inCount: s.detectorColumns, outCount: outColumns)
         let divisor = conserveSums ? fr * fc : 1
@@ -306,11 +316,12 @@ public enum CubeEditing {
     /// takes the mean of the two middle values in Float32.
     public static func medianFilterMaskedPixels(of source: some CubeSource, mask: [Bool], kernelWidth: Int = 3,
                                                 calibration: Calibration = Calibration(),
+                                                memoryLimit: Int = CubeEditing.defaultMemoryLimit,
                                                 isCancelled: (@Sendable () -> Bool)? = nil,
                                                 progress: (@Sendable (Double) -> Void)? = nil) async throws -> EditedCube {
         let s = source.shape
         guard mask.count == s.detectorCount else { throw CuboError.valueCountMismatch(expected: s.detectorCount, received: mask.count) }
-        try requireMemory(for: s)
+        try requireMemory(for: s, limit: memoryLimit)
         guard kernelWidth >= 1 else { throw CuboError.invalidView("the median kernel width \(kernelWidth) is below 1") }
         // A window of width k reaches at most k/2 + 1 pixels past a pixel, so once k >= 2 * max(extent) + 1 every window is the
         // whole detector and a wider kernel gives the same result; clamping keeps `kernelWidth + 1` from overflowing.
@@ -346,10 +357,13 @@ public enum CubeEditing {
     /// memory for it would be asked for before anything else could refuse it.
     static let maximumExtent = FourierResamplePlan.maximumSide
 
-    /// Throws ``MemoryCapExceeded`` for a result larger than the machine's memory, before any of it is allocated.
-    static func requireMemory(for shape: CubeShape, physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) throws {
+    /// The default of every edit's `memoryLimit`: the machine's memory. An app on an iPad gets less than that and passes its own.
+    public static var defaultMemoryLimit: Int { Int(clamping: ProcessInfo.processInfo.physicalMemory) }
+
+    /// Throws ``MemoryCapExceeded`` for a result larger than `limit` bytes, before any of it is allocated.
+    static func requireMemory(for shape: CubeShape, limit: Int) throws {
         try MemoryCapExceeded.check("The edited cube", count: shape.elementCount, elementBytes: MemoryLayout<Float>.stride,
-                                    cap: Int(clamping: physicalMemory))
+                                    cap: limit)
     }
 
     /// Applies `transform` to every pattern, tile by tile, into a cube of `outShape` (same scan).
@@ -380,7 +394,7 @@ private extension Float {
 
 // MARK: Fourier resampling (a self-contained addition beside the bilinear `resampleDetector`)
 
-/// How ``CubeEditing/resampleDetectorFourier(of:_:options:calibration:isCancelled:progress:)`` is told its size.
+/// How ``CubeEditing/resampleDetectorFourier(of:_:options:calibration:memoryLimit:isCancelled:progress:)`` is told its size.
 public enum FourierResampleSpecification: Sendable, Equatable {
     /// py4DSTEM `scale` (`resampling_factor` of `resample_data_diffraction(method="fourier")`, a single number for both axes):
     /// the output extent is `int(extent * scale)` (truncated toward zero), and the Q pixel size divides by `scale` itself.
@@ -420,12 +434,13 @@ extension CubeEditing {
     public static func resampleDetectorFourier(of source: some CubeSource, _ spec: FourierResampleSpecification,
                                                options: FourierResampleOptions = FourierResampleOptions(),
                                                calibration: Calibration = Calibration(),
+                                               memoryLimit: Int = CubeEditing.defaultMemoryLimit,
                                                isCancelled: (@Sendable () -> Bool)? = nil,
                                                progress: (@Sendable (Double) -> Void)? = nil) async throws -> EditedCube {
         let s = source.shape
         let (outRows, outColumns, factor) = try fourierOutput(rows: s.detectorRows, columns: s.detectorColumns, spec)
         let out = try CubeShape(scanRows: s.scanRows, scanColumns: s.scanColumns, detectorRows: outRows, detectorColumns: outColumns)
-        try requireMemory(for: out)
+        try requireMemory(for: out, limit: memoryLimit)
         let plan = try FourierResamplePlan(rows: s.detectorRows, columns: s.detectorColumns, outputRows: outRows, outputColumns: outColumns,
                                            options: options)
         let inCount = s.detectorCount, outCount = outRows * outColumns
@@ -456,7 +471,7 @@ extension CubeEditing {
     }
 
     /// `fourier_resample(array, output_size=...)` of one two-dimensional array (row-major `rows x columns`) to `outputRows x
-    /// outputColumns`, entirely in Double: the float64 reference of ``resampleDetectorFourier(of:_:options:calibration:isCancelled:progress:)``.
+    /// outputColumns`, entirely in Double: the float64 reference of ``resampleDetectorFourier(of:_:options:calibration:memoryLimit:isCancelled:progress:)``.
     public static func fourierResample(_ values: [Double], rows: Int, columns: Int, outputRows: Int, outputColumns: Int,
                                        options: FourierResampleOptions = FourierResampleOptions()) throws -> [Double] {
         let (expected, overflow) = rows.multipliedReportingOverflow(by: columns)

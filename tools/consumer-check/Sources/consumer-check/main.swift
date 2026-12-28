@@ -757,6 +757,9 @@ do {
     let padded = try await CubeEditing.padDetector(of: eager, .outputSize(rows: 10, columns: 11))
     let resampled = try await CubeEditing.resampleDetector(of: eager, .factor(rows: 0.5, columns: 0.5), conserveSums: true, calibration: cal)
     let reshaped = try await CubeEditing.setScanShape(of: eager, rows: 4, columns: 3)
+    var tooLarge = false
+    do { _ = try await CubeEditing.binScan(of: eager, by: 3, memoryLimit: 8) } catch is MemoryCapExceeded { tooLarge = true }
+    check("CubeEditing keeps to the caller's memoryLimit", tooLarge && CubeEditing.defaultMemoryLimit > ResidentCube.defaultMemoryLimit)
     let swapped = try await CubeEditing.swapDetectorAxes(of: eager)
     let filtered = try await CubeEditing.medianFilterMaskedPixels(of: eager, mask: [Bool](repeating: false, count: 72), kernelWidth: 3)
     check("CubeEditing (bin, thin, pad, resample, reshape, swap, masked median)",

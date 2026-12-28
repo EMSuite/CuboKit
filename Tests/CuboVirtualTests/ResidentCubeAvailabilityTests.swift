@@ -23,7 +23,7 @@ import Testing
         let result = ResidentCube.availability(of: s, physicalMemory: 300_000_000)   // cap 150 000 000 < 167 772 160
         #expect(result == .unavailable(.exceedsMemoryCap(bytes: 163_840_000, cap: 150_000_000, physicalMemory: 300_000_000)))
         guard case .unavailable(let reason) = result else { return }
-        #expect(reason.message.contains("half of this Mac's memory") && reason.message.contains("0.2 GB"))
+        #expect(reason.message.contains("half of this device's memory") && reason.message.contains("0.2 GB"))
     }
 
     @Test func theCapIsInclusiveAtExactlyHalf() throws {
@@ -58,7 +58,7 @@ import Testing
         } catch let error as ResidentCubeError {
             guard case .unavailable(.exceedsMemoryCap(let bytes, let cap, let phys)) = error else { Issue.record("wrong reason: \(error)"); return }
             #expect(bytes > cap && phys == Int(physical))
-            #expect(error.errorDescription?.contains("half of this Mac's memory") == true)
+            #expect(error.errorDescription?.contains("half of this device's memory") == true)
         } catch CuboVirtualError.noMetalDevice {
             // no device here: nothing to check
         }

@@ -75,17 +75,21 @@ public enum NMF {
     /// the summed projected-gradient violation has fallen to `tolerance` times its first-sweep value.
     ///
     /// `isCancelled` is asked at the start of every sweep; when it answers true the call throws `CancellationError`.
+    /// Throws `invalidInput` when the larger of `W` and `H` needs more than `memoryLimit` bytes (half of the memory by default). A
+    /// second copy of `x` and, for an NNDSVD start, the matrices of the decomposition come on top.
     public static func fit(_ x: [Double], rows n: Int, columns d: Int, components k: Int,
                            initialization: Initialization = .automatic(seed: 0), tolerance: Double = 1e-4,
-                           maxIterations: Int = 200, isCancelled: (@Sendable () -> Bool)? = nil) throws -> Result {
+                           maxIterations: Int = 200,
+                           memoryLimit: Int = Int(clamping: ProcessInfo.processInfo.physicalMemory / 2),
+                           isCancelled: (@Sendable () -> Bool)? = nil) throws -> Result {
         guard n > 0, d > 0, fills(x.count, rows: n, columns: d) else {
             throw FeaturizationError.invalidInput("x.count \(x.count) is not rows \(n) × columns \(d)")
         }
         guard k >= 1, maxIterations >= 1, tolerance >= 0, tolerance.isFinite else {
             throw FeaturizationError.invalidInput("components and maxIterations must be at least 1 and the tolerance not negative")
         }
-        guard isAllocatable(rows: max(n, d, k), columns: k) else {
-            throw FeaturizationError.invalidInput("\(k) components do not fit in memory")
+        guard isAllocatable(rows: max(n, d, k), columns: k, limit: memoryLimit) else {
+            throw FeaturizationError.invalidInput("\(k) components do not fit in the \(gigabytes(memoryLimit)) they may take")
         }
         guard x.allSatisfy(\.isFinite) else { throw FeaturizationError.nonFinite }
         guard !x.contains(where: { $0 < 0 }) else { throw FeaturizationError.negativeValues }

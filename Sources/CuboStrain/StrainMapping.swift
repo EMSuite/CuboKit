@@ -249,11 +249,12 @@ public enum StrainMapping {
     ///
     /// `isCancelled` is asked before every scan position and throws `CancellationError` when it answers true (never a partial
     /// map); `progress` receives the fraction of scan positions done, never decreasing, ending at 1 (as
-    /// ``RotationSolver/curve(_:anglesDegrees:criterion:transpose:isCancelled:)`` does for its angles).
+    /// ``RotationSolver/curve(_:anglesDegrees:criterion:transpose:isCancelled:)`` does for its angles). A map that needs more than
+    /// `memoryLimit` bytes (40 a cell; half the physical memory by default) throws `MemoryCapExceeded`.
     public static func histogram(peaks: [[StrainPeak]], scanRows: Int, scanColumns: Int,
                                  detectorRows: Int, detectorColumns: Int, origin: LatticeVector,
                                  sampling: Double = 1, scanMask: [Bool]? = nil, scanWeights: [Double]? = nil,
-                                 weightsThreshold: Double = 0.005,
+                                 weightsThreshold: Double = 0.005, memoryLimit: Int = MemoryCapExceeded.defaultCap(),
                                  isCancelled: (@Sendable () -> Bool)? = nil,
                                  progress: (@Sendable (Double) -> Void)? = nil) throws -> BraggVectorHistogram {
         try checkScan(peaks, scanRows, scanColumns)
@@ -274,7 +275,7 @@ public enum StrainMapping {
             throw bad("a histogram grid of \(detectorRows) × \(detectorColumns) pixels at sampling \(sampling) is empty or larger than 32768 on a side")
         }
         let size = try checkedMapCount("A Bragg vector map", rows: gridRows, columns: gridColumns,
-                                       elementBytes: 5 * MemoryLayout<Double>.stride)
+                                       elementBytes: 5 * MemoryLayout<Double>.stride, cap: memoryLimit)
         var b00 = [Double](repeating: 0, count: size), b01 = b00, b10 = b00, b11 = b00
         var gate = ProgressGate(total: n, from: 0, to: 1, progress)
         for position in 0..<n {

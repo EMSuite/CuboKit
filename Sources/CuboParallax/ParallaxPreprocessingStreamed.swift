@@ -58,7 +58,7 @@ extension ParallaxPreprocessing {
     ///
     /// Arithmetic follows the source application: Float32 pixel arithmetic in scan order, a Double accumulator for
     /// the stack mean and the error sum. Results do not depend on `tiling` (bit for bit). Against the resident
-    /// ``prepare(_:shape:reciprocalSampling:energyEV:threshold:edgeBlend:paddingRows:paddingColumns:detectorMask:retention:)``
+    /// ``prepare(_:shape:reciprocalSampling:energyEV:threshold:edgeBlend:paddingRows:paddingColumns:detectorMask:retention:memoryLimit:)``
     /// (Double) the stacks agree to Float32 rounding, regression tolerance `2e-5` relative (abs. `1e-5`).
     ///
     /// Only non-finite pixels inside the bright-field selection are an error (`nonfiniteValues`); elsewhere they are

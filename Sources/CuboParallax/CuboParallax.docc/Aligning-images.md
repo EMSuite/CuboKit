@@ -28,4 +28,4 @@ To align a whole stack, ``ParallaxAlignment/align(_:reference:rows:columns:upsam
 takes the images, a reference and the same factor. It accepts `isCancelled` and `progress` closures, and a cancelled call
 throws `CancellationError`. To estimate many shifts of the same size, ``ParallaxFourierShifter`` builds the FFT plan once.
 
-For the whole bright-field pipeline, see ``ParallaxReconstruction/process(_:shape:reciprocalSampling:scanSampling:energyEV:options:isCancelled:progress:)``.
+For the whole bright-field pipeline, see ``ParallaxReconstruction/process(_:shape:reciprocalSampling:scanSampling:energyEV:options:memoryLimit:isCancelled:progress:)``.

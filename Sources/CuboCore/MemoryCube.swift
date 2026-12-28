@@ -72,10 +72,14 @@ public actor MemoryCube: StoredCubeSource {
     }
 
     /// Every pattern of `source`, read tile by tile (the eager path of a lazy source). A ``StoredCubeSource`` whose type is
-    /// ``ElementType/isKeptAsStored`` is held in that type; any other source is held as Float32.
-    public init(loading source: some CubeSource, tiling: ScanTiling = .automatic) async throws {
+    /// ``ElementType/isKeptAsStored`` is held in that type; any other source is held as Float32. A cube that needs more than
+    /// `memoryLimit` bytes (no limit by default) throws ``MemoryCapExceeded`` before anything is read.
+    public init(loading source: some CubeSource, tiling: ScanTiling = .automatic, memoryLimit: Int = .max) async throws {
         let shape = source.shape
-        if let stored = source as? any StoredCubeSource, stored.elementType.isKeptAsStored, stored.elementType != .float32 {
+        let stored = (source as? any StoredCubeSource).flatMap { $0.elementType.isKeptAsStored && $0.elementType != .float32 ? $0 : nil }
+        try MemoryCapExceeded.check("The cube", count: shape.elementCount, elementBytes: (stored?.elementType ?? .float32).byteSize,
+                                    cap: memoryLimit)
+        if let stored {
             let type = stored.elementType
             let store = StoredBytes(elementType: type, count: shape.elementCount)
             for range in try tiling.ranges(for: shape) {

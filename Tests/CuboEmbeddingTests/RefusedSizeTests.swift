@@ -66,8 +66,8 @@ import Testing
                 _ = try GaussianMixture.fit(two, rows: 2, columns: columns, components: 1, covarianceType: type, seed: 0)
             }
         }
-        #expect(isAllocatable(rows: 4, columns: 4, matrices: 2, physicalMemory: 512))
-        #expect(!isAllocatable(rows: 4, columns: 4, matrices: 2, physicalMemory: 511))
+        #expect(isAllocatable(rows: 4, columns: 4, matrices: 2, limit: 256))
+        #expect(!isAllocatable(rows: 4, columns: 4, matrices: 2, limit: 255))
         #expect(!isAllocatable(rows: Int.max, columns: 2) && !isAllocatable(rows: Int.max, columns: 1, matrices: 2))
     }
 

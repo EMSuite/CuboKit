@@ -44,14 +44,16 @@ public enum PCA {
     ///
     /// The covariance is formed explicitly, so accuracy of a component degrades with the ratio of the largest
     /// eigenvalue to its gap (relative error about 1e-16 · λ₁ / gap); that is not scikit-learn's SVD path.
-    /// Throws `invalidShape` when that `columns × columns` covariance would not fit in half of the memory.
+    /// Throws `invalidShape` when that `columns × columns` covariance needs more than `memoryLimit` bytes (half of the memory by
+    /// default). The centred copy of `data` and the scores come on top; ``PCACovarianceAccumulator`` needs neither.
     public static func fit(_ data: [Double], rows: Int, columns: Int, components: Int,
-                           variant: Variant = .scikitLearn) throws -> PCAResult {
+                           variant: Variant = .scikitLearn,
+                           memoryLimit: Int = Int(clamping: ProcessInfo.processInfo.physicalMemory / 2)) throws -> PCAResult {
         guard rows > 0, columns > 0, fills(data.count, rows: rows, columns: columns) else {
             throw EmbeddingError.invalidShape("data.count \(data.count) is not rows \(rows) × columns \(columns)")
         }
-        guard isAllocatable(rows: columns, columns: columns) else {
-            throw EmbeddingError.invalidShape("a covariance of \(columns) × \(columns) does not fit in memory")
+        guard isAllocatable(rows: columns, columns: columns, limit: memoryLimit) else {
+            throw EmbeddingError.invalidShape("a covariance of \(columns) × \(columns) does not fit in the \(gigabytes(memoryLimit)) it may take")
         }
         guard data.allSatisfy(\.isFinite) else { throw EmbeddingError.nonFinite }
         switch variant {

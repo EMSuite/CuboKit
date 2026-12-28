@@ -141,7 +141,7 @@ Double reference chain. Numbers are held to the Python reference within its own 
 - Tiles larger than Metal's maximum buffer length, and Float32 overflow in Metal sums of huge finite values: not tested.
 - `.npy` files with an unaligned data offset are refused.
 - Friedel origins with upsampling factors of 1e4 and above, or on detectors of 1024 pixels and more: not refuted.
-- `ResidentCube` holds the cube in one Metal buffer and refuses a cube above half of the physical memory or larger than the device's maximum buffer length (`ResidentCube.availability(of:)` says which).
+- `ResidentCube` holds the cube in one Metal buffer and refuses a cube above its `memoryLimit` (half of the physical memory unless the caller says otherwise) or larger than the device's maximum buffer length (`ResidentCube.availability(of:)` says which).
 - `Calibration` follows py4DSTEM: the edits change pixel sizes, not the origin in detector pixels.
 - The polar cube, the radial background and the ellipse fits run on the CPU only; known limits are in `docs/parity.md`, open work in the GitHub issues.
 - Nothing here is validated on a microscope.

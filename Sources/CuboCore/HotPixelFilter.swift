@@ -17,8 +17,9 @@ public enum HotPixelFilter {
     /// median, in place: later medians see earlier replacements.
     /// The Float32 accumulation is intentional: a Double mean can change threshold masks.
     /// `isCancelled` is polled before every scan row of both passes and throws `CancellationError`, as does a cancelled task;
-    /// `progress` receives the fraction done, the mean and the replacement counting one half each.
-    public static func filter(_ cube: MemoryCube, threshold: Double, comparisonIndex: Int = 1,
+    /// `progress` receives the fraction done, the mean and the replacement counting one half each. The result is a second cube, in
+    /// Float32; one of more than `memoryLimit` bytes throws ``MemoryCapExceeded`` (by default none is refused).
+    public static func filter(_ cube: MemoryCube, threshold: Double, comparisonIndex: Int = 1, memoryLimit: Int = .max,
                               isCancelled: (@Sendable () -> Bool)? = nil,
                               progress: (@Sendable (Double) -> Void)? = nil) throws -> Result {
         func poll(_ row: Int, _ pass: Double) throws {
@@ -28,6 +29,7 @@ public enum HotPixelFilter {
         }
         try poll(0, 0)
         let shape = cube.shape, n = shape.detectorCount
+        try MemoryCapExceeded.check("The filtered cube", count: shape.elementCount, elementBytes: MemoryLayout<Float>.stride, cap: memoryLimit)
         // One Float32 array for the whole filter: the cube's own when it is held as Float32 (copied on the first write
         // below), else one conversion of its stored elements, written in place (CuboKit#90).
         var values = cube.values

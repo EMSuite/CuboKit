@@ -507,13 +507,14 @@ parked for later. Speed against py4DSTEM is in `docs/benchmarks.md`.
   `ParallaxFourierShifter.shiftedSingle` and single-slice ptychography `.single`, which take every size. The hot-pixel mean
   stays Float32 on purpose (`HotPixelFilter`).
 - **Sizes and numbers that cannot be used are refused.** A map that does not match its extents, a product of extents past `Int`, a
-  map or stack larger than half of the physical memory (a cube edit or a parallax stack: larger than all of it), or a coordinate past what `Int`
+  map or stack larger than half of the physical memory (a cube edit or a parallax stack: larger than all of it; the calls whose
+  result grows with the scan take the caller's `memoryLimit` instead, for an iPad), or a coordinate past what `Int`
   holds throws a typed error where the kit used to stop the program.
 - **Iterated-window origin:** a window whose Float32 sums overflow gives `NaN` for that position, on both paths; it used to stop
   the program or read as an origin of 0. Not reachable with detector counts. `minimumMargin` must be below 10⁶ pixels.
 - **`Calibration` follows py4DSTEM:** binning, thinning, padding and resampling change the pixel sizes but not the origin (in
   detector pixels), so an origin measured before `bin_Q(2)` is wrong afterwards. A caller that stores the origin rescales it.
-- **`ResidentCube`** holds the stored element type of a `StoredCubeSource` (types of at most four bytes; a non-Float32 cube is converted per tile into one staging buffer for Metal, bit-identical to the Float32 path) and is capped at half of the physical memory and needs the cube in one Metal buffer
+- **`ResidentCube`** holds the stored element type of a `StoredCubeSource` (types of at most four bytes; a non-Float32 cube is converted per tile into one staging buffer for Metal, bit-identical to the Float32 path) and is capped at `memoryLimit` (default half of the physical memory) and needs the cube in one Metal buffer
   (`ResidentCube.availability(of:)` says which limit and how far over). No chunked variant (decided 2026-10-22): the app falls
   back to the tiled path.
 - **Metal sums are Float32 within a tile:** a per-tile sum or product past about 3.4e38, or a selection weight below the

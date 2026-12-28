@@ -148,4 +148,16 @@ private final class Log: @unchecked Sendable {
         await #expect(throws: MemoryCapExceeded.self) { _ = try await prepare(sampling: 1e-5, slip, cancelAt: 0) }
         #expect(slip.questions == 0, "refused before the cube is read")
     }
+
+    /// The one-call preparation hands its limit to the amplitudes: 8 bytes a pixel and position.
+    @Test func prepareKeepsToTheCallersLimit() async throws {
+        let c = try cube(), bytes = c.shape.elementCount * 8
+        func prepare(_ limit: Int) async throws -> PreparedPtychography {
+            try await PtychographyPreparation.prepare(source: c, origins: .uniform(row: 4, column: 4), geometry: .init(scanSamplingRow: 1, scanSamplingColumn: 1),
+                                                      objectSamplingRow: 0.5, objectSamplingColumn: 0.5, wavelength: 0.02, semiangle: 12, memoryLimit: limit)
+        }
+        await #expect(throws: Never.self) { _ = try await prepare(bytes) }
+        let refused = await #expect(throws: MemoryCapExceeded.self) { _ = try await prepare(bytes - 1) }
+        #expect(refused?.bytes == bytes && refused?.cap == bytes - 1)
+    }
 }
