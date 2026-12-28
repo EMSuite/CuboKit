@@ -96,7 +96,7 @@ public enum OriginMeasurement {
                 try checkInterrupted()
                 if let scanMask, !scanMask[first + k] { rows[first + k] = .nan; cols[first + k] = .nan; continue }
                 let p = (0..<n).map { Double(tile.values[k * n + $0]) }
-                let g = filter.apply(p, rows: qy, columns: qx)
+                let g = filter.filtered(p, rows: qy, columns: qx)
                 // np.argmax: the first maximum, or the first NaN if there is one (NaN compares as the largest)
                 var best = 0
                 if let nan = g.firstIndex(where: \.isNaN) { best = nan } else { for i in 1..<n where g[i] > g[best] { best = i } }
@@ -152,8 +152,17 @@ public struct GaussianFilter: Sendable {
     /// Filters a `rows × columns` pattern (row-major) in scipy's order for a symmetric kernel (ni_filters.c
     /// NI_Correlate1D): the centre weight times the pixel, then (p[i − t] + p[i + t]) · k[t] for t = R down to 1. The
     /// pairing makes a mirror-symmetric pattern filter to exactly symmetric values, so exact ties stay ties. `edge` is
-    /// scipy's `mode`; `.nearest` (the default) is the one the origin measurement uses.
-    public func apply(_ p: [Double], rows: Int, columns: Int, edge: Edge = .nearest) -> [Double] {
+    /// scipy's `mode`; `.nearest` (the default) is the one the origin measurement uses. Throws `sizeMismatch` unless `p` holds
+    /// `rows × columns` values.
+    public func apply(_ p: [Double], rows: Int, columns: Int, edge: Edge = .nearest) throws -> [Double] {
+        guard rows > 0, columns > 0, fills(p.count, rows: rows, columns: columns) else {
+            throw CuboVirtualError.sizeMismatch(rows: rows, columns: columns, received: p.count)
+        }
+        return filtered(p, rows: rows, columns: columns, edge: edge)
+    }
+
+    /// `apply` for a pattern the kit cut to size itself.
+    func filtered(_ p: [Double], rows: Int, columns: Int, edge: Edge = .nearest) -> [Double] {
         SciPyKernels.correlateSymmetric2D(p, rows: rows, columns: columns, weights: kernel,
                                           boundary: edge == .nearest ? .nearest : .reflect)
     }

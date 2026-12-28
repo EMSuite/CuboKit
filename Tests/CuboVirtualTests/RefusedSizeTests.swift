@@ -78,6 +78,20 @@ import Testing
         }
     }
 
+    @Test func probeSizeThresholds() throws {
+        let pattern = try DetectorImage(detectorRows: 1, detectorColumns: 2, values: [0, 1], path: .cpu)
+        #expect(throws: MemoryCapExceeded.self) { _ = try ProbeSize.estimate(pattern, count: 1 << 42) }
+    }
+
+    @Test func gaussianFilter() throws {
+        let filter = try GaussianFilter(sigma: 1)
+        for (rows, columns) in [(3, 3), (huge, 2), (-1, -2), (0, 0)] {
+            #expect(throws: CuboVirtualError.sizeMismatch(rows: rows, columns: columns, received: 2)) {
+                _ = try filter.apply([1, 2], rows: rows, columns: columns)
+            }
+        }
+    }
+
     @Test func iteratedWindowMargin() async throws {
         let c = try cube()
         await #expect(throws: CuboVirtualError.self) {

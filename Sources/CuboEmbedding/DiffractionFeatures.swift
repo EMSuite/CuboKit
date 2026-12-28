@@ -23,6 +23,9 @@ public enum DiffractionFeatures {
         guard qy > 0, qx > 0, binnedSize > 0, fills(pattern.count, rows: qy, columns: qx) else {
             throw EmbeddingError.invalidShape("pattern.count \(pattern.count) is not rows \(qy) × columns \(qx), or binnedSize is not positive")
         }
+        guard isAllocatable(rows: binnedSize, columns: binnedSize) else {
+            throw EmbeddingError.invalidShape("\(binnedSize) × \(binnedSize) cells do not fit in memory")
+        }
         return pattern.withUnsafeBufferPointer {
             binned($0, qy, qx, binnedSize, implementation)
         }
@@ -33,6 +36,9 @@ public enum DiffractionFeatures {
                                     binnedSize: Int, implementation: Implementation = .scalar) throws -> [Float] {
         guard qy > 0, qx > 0, binnedSize > 0, fills(pattern.count, rows: qy, columns: qx) else {
             throw EmbeddingError.invalidShape("pattern.count \(pattern.count) is not rows \(qy) × columns \(qx), or binnedSize is not positive")
+        }
+        guard isAllocatable(rows: binnedSize, columns: binnedSize) else {
+            throw EmbeddingError.invalidShape("\(binnedSize) × \(binnedSize) cells do not fit in memory")
         }
         return binned(pattern, qy, qx, binnedSize, implementation)
     }

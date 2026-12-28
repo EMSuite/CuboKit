@@ -17,6 +17,13 @@ import Testing
         #expect(throws: CuboError.self) { _ = try DiffractionPattern(detectorRows: -2, detectorColumns: -2, values: [1, 2, 3, 4]) }
     }
 
+    @Test func calibratedAxes() {
+        let c = Calibration()
+        #expect(c.scanRowAxis(count: -1).isEmpty && c.scanColumnAxis(count: -1).isEmpty)
+        #expect(c.detectorRowAxis(count: -1).isEmpty && c.detectorColumnAxis(count: -1).isEmpty)
+        #expect(c.scanRowAxis(count: 2).count == 2)
+    }
+
     @Test func scanField() {
         #expect(throws: (any Error).self) { _ = try ScanField(scanRows: huge, scanColumns: 2, values: []) }
     }

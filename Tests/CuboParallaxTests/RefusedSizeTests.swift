@@ -15,6 +15,22 @@ import Testing
                                            lanczosOrder: lanczos, probeOffsets: offsets)
     }
 
+    /// The padded stacks fit an `Int` and no memory.
+    @Test func paddedStacks() async throws {
+        let shape = try CubeShape(scanRows: 2, scanColumns: 2, detectorRows: 2, detectorColumns: 2)
+        let values = (0..<16).map { Double($0 + 1) }, vast = 1 << 22
+        let cube = try MemoryCube(shape: shape, values: values.map { Float($0) })
+        func isTooLarge(_ error: any Error) -> Bool { if case .stackTooLarge? = error as? ParallaxError { true } else { false } }
+        #expect(performing: {
+            _ = try ParallaxPreprocessing.prepare(values, shape: shape, reciprocalSampling: .init(row: 0.01, column: 0.01), energyEV: 3e5,
+                                                  paddingRows: vast, paddingColumns: vast)
+        }, throws: isTooLarge)
+        await #expect(performing: {
+            _ = try await ParallaxPreprocessing.prepare(source: cube, reciprocalSampling: .init(row: 0.01, column: 0.01), energyEV: 3e5,
+                                                        paddingRows: vast, paddingColumns: vast)
+        }, throws: isTooLarge)
+    }
+
     @Test func upsamplingFactor() {
         #expect(throws: ParallaxError.invalidInput) { _ = try density(factor: 1e300) }
         #expect(throws: MemoryCapExceeded.self) { _ = try density(factor: 1e7) }

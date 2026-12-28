@@ -75,7 +75,7 @@ public enum ParallaxPreprocessing: Sendable {
     /// Sampling is inverse angstroms per detector pixel. The optional detector mask replaces
     /// threshold selection. The default retention matches Python; `.unwindowed` retains
     /// the source application's KDE input. Outputs use Double; the oracle's Float32 storage
-    /// introduces the documented `2e-6` regression tolerance.
+    /// introduces the documented `2e-6` regression tolerance. Stacks larger than the physical memory throw `stackTooLarge`.
     public static func prepare(_ values: [Double], shape: CubeShape,
         reciprocalSampling: ParallaxShift, energyEV: Double,
         threshold: Double = 0.8, edgeBlend: Double = 16,
@@ -100,8 +100,12 @@ public enum ParallaxPreprocessing: Sendable {
         let mask = detectorMask ?? mean.map { $0 >= cutoff }
         let selected = mask.indices.filter { mask[$0] }
         guard !selected.isEmpty else { throw ParallaxError.degenerateData }
-        let (_, so) = planeCount.multipliedReportingOverflow(by: selected.count)
-        guard !so else { throw ParallaxError.invalidInput }
+        let (stackCount, so) = planeCount.multipliedReportingOverflow(by: selected.count)
+        let (stackBytes, bo) = stackCount.multipliedReportingOverflow(
+            by: MemoryLayout<Double>.stride * (retention == .unwindowed ? 2 : 1))
+        guard !so, !bo else { throw ParallaxError.invalidInput }
+        let memory = Int(clamping: ProcessInfo.processInfo.physicalMemory)
+        guard stackBytes <= memory else { throw ParallaxError.stackTooLarge(bytes: stackBytes, limit: memory) }
         let indices = selected.map { [$0 / shape.detectorColumns, $0 % shape.detectorColumns] }
         let centerR = indices.reduce(0.0) { $0 + Double($1[0]) } / Double(indices.count)
         let centerC = indices.reduce(0.0) { $0 + Double($1[1]) } / Double(indices.count)

@@ -75,6 +75,11 @@ import Testing
         #expect(throws: EmbeddingError.self) {
             _ = try DiffractionFeatures.binnedVector(pattern: [1], rows: huge, columns: 2, binnedSize: 8)
         }
+        for cells in [1 << 32, 1 << 21] {
+            #expect(throws: EmbeddingError.self) {
+                _ = try DiffractionFeatures.binnedVector(pattern: [1, 2, 3, 4], rows: 2, columns: 2, binnedSize: cells)
+            }
+        }
         [Float(1)].withUnsafeBufferPointer { pattern in
             #expect(throws: EmbeddingError.self) {
                 _ = try DiffractionFeatures.binnedVector(pattern: pattern, rows: huge, columns: 2, binnedSize: 8)

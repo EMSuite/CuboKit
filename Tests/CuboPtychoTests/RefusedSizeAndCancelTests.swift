@@ -54,6 +54,10 @@ private final class Log: @unchecked Sendable {
         #expect(throws: (any Error).self) {
             _ = try MultislicePtychography.propagators(rows: Int.max / 2, columns: 8, rowSampling: 1, columnSampling: 1, wavelength: 0.02, sliceThicknesses: [1])
         }
+        let one = MemoryCapExceeded.defaultCap() / 16 / 2048     // columns of 2048 rows that fill the cap with one slice
+        #expect(throws: MemoryCapExceeded.self) {
+            _ = try MultislicePtychography.propagators(rows: 2048, columns: one, rowSampling: 1, columnSampling: 1, wavelength: 0.02, sliceThicknesses: [1, 1])
+        }
     }
 
     // MARK: cancel and progress

@@ -503,7 +503,7 @@ parked for later. Speed against py4DSTEM is in `docs/benchmarks.md`.
   `ParallaxFourierShifter.shiftedSingle` and single-slice ptychography `.single`, which take every size. The hot-pixel mean
   stays Float32 on purpose (`HotPixelFilter`).
 - **Sizes and numbers that cannot be used are refused.** A map that does not match its extents, a product of extents past `Int`, a
-  map or stack larger than half of the physical memory (a cube edit: larger than all of it), or a coordinate past what `Int`
+  map or stack larger than half of the physical memory (a cube edit or a parallax stack: larger than all of it), or a coordinate past what `Int`
   holds throws a typed error where the kit used to stop the program.
 - **Iterated-window origin:** a window whose Float32 sums overflow gives `NaN` for that position, on both paths; it used to stop
   the program or read as an origin of 0. Not reachable with detector counts. `minimumMargin` must be below 10⁶ pixels.

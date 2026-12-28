@@ -63,7 +63,7 @@ extension ParallaxPreprocessing {
     ///
     /// Only non-finite pixels inside the bright-field selection are an error (`nonfiniteValues`); elsewhere they are
     /// ignored by the mean. `maximumStackBytes` refuses (`stackTooLarge`) when the retained stacks (two for
-    /// `.unwindowed`, one for `.windowed`) would exceed it. `progress` receives a fraction in `0...1`; `isCancelled` is
+    /// `.unwindowed`, one for `.windowed`) would exceed it; without it the limit is the physical memory. `progress` receives a fraction in `0...1`; `isCancelled` is
     /// polled per scan row and throws `CancellationError`.
     public static func prepare(source: some CubeSource,
         reciprocalSampling: ParallaxShift, energyEV: Double,
@@ -155,9 +155,8 @@ extension ParallaxPreprocessing {
         let copies = retention == .unwindowed ? 2 : 1
         let (residentBytes, ro2) = stackBytes.multipliedReportingOverflow(by: copies)
         guard !so, !bo, !ro2 else { throw ParallaxError.invalidInput }
-        if let maximumStackBytes, residentBytes > maximumStackBytes {
-            throw ParallaxError.stackTooLarge(bytes: residentBytes, limit: maximumStackBytes)
-        }
+        let limit = maximumStackBytes ?? Int(clamping: ProcessInfo.processInfo.physicalMemory)
+        guard residentBytes <= limit else { throw ParallaxError.stackTooLarge(bytes: residentBytes, limit: limit) }
 
         // Pass 2: gather the bright-field pixels, accumulate the weighted sums.
         var raw = [Float](repeating: 1, count: stackCount)

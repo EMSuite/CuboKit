@@ -440,7 +440,9 @@ public enum MultislicePtychography {
         }
         let count = try checkedMapCount("The propagators", rows: rows, columns: columns,
                                         elementBytes: 2 * MemoryLayout<Double>.stride)
-        guard checkedProduct(count, sliceThicknesses.count) != nil else { throw PtychographyError.invalidInput }
+        guard let total = checkedProduct(count, sliceThicknesses.count) else { throw PtychographyError.invalidInput }
+        try MemoryCapExceeded.check("The propagators of \(sliceThicknesses.count) slices", count: total,
+                                    elementBytes: 2 * MemoryLayout<Double>.stride, cap: MemoryCapExceeded.defaultCap())
         var re = [Double](), im = [Double]()
         for dz in sliceThicknesses {
             for r in 0..<rows { for c in 0..<columns {

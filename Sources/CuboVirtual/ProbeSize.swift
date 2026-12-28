@@ -25,6 +25,8 @@ public enum ProbeSize {
     public static func estimate(_ pattern: DetectorImage, lowerThreshold: Double = 0.01, upperThreshold: Double = 0.99,
                                 count: Int = 100) throws -> ProbeEstimate {
         guard count >= 2 else { throw CuboVirtualError.probeNotFound("needs at least two thresholds") }
+        try MemoryCapExceeded.check("The probe size's \(count) thresholds", count: count, elementBytes: 4 * MemoryLayout<Double>.stride,
+                                    cap: MemoryCapExceeded.defaultCap())
         let v = pattern.values
         let qx = pattern.detectorColumns
         // NumPy's linspace: k · step + start, the last value set to stop.
