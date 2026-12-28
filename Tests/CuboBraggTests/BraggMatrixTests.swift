@@ -32,7 +32,7 @@ struct BraggMatrix {
     var cases: [[String: Any]] { meta["cases"] as! [[String: Any]] }
 
     func image(_ values: [Double], _ s: [String: Any]) -> DetectorImage {
-        DetectorImage(detectorRows: s["rows"] as! Int, detectorColumns: s["columns"] as! Int, values: values, path: .cpu)
+        try! DetectorImage(detectorRows: s["rows"] as! Int, detectorColumns: s["columns"] as! Int, values: values, path: .cpu)
     }
 
     /// Runs one case and returns what differs from py4DSTEM: the radius, the kernel, the peaks, the recall.

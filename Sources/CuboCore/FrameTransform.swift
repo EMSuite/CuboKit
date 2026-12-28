@@ -42,8 +42,10 @@ public enum FrameTransform {
     /// Returns nil when the rectangle does not fit the map.
     public static func cropMap(_ values: [Float], mapWidth: Int, mapHeight: Int, columnOffset: Int, rowOffset: Int,
                                width: Int, height: Int) -> [Float]? {
-        guard values.count == mapWidth * mapHeight, columnOffset >= 0, rowOffset >= 0, width > 0, height > 0,
-              columnOffset + width <= mapWidth, rowOffset + height <= mapHeight else { return nil }
+        // Compared as differences, so that no sum of a caller's numbers can overflow.
+        guard fills(values.count, rows: mapHeight, columns: mapWidth), columnOffset >= 0, rowOffset >= 0, width > 0, height > 0,
+              width <= mapWidth, columnOffset <= mapWidth - width,
+              height <= mapHeight, rowOffset <= mapHeight - height else { return nil }
         var out = [Float](); out.reserveCapacity(width * height)
         for y in 0..<height {
             let start = (rowOffset + y) * mapWidth + columnOffset

@@ -20,7 +20,7 @@ let probe = try PtychographyProbe.build(rows: 128, columns: 128, rowSampling: sa
 print(probe.rows, probe.columns)
 ```
 
-``PtychographyPreparation/prepare(source:origins:geometry:objectSamplingRow:objectSamplingColumn:wavelength:semiangle:options:)`` and its options (``PtychographyPreparationOptions``) do the
+``PtychographyPreparation/prepare(source:origins:geometry:objectSamplingRow:objectSamplingColumn:wavelength:semiangle:options:progress:isCancelled:)`` and its options (``PtychographyPreparationOptions``) do the
 whole preparation of a cube in one call: amplitudes, positions, object shape and the starting probe. They return a
 ``PreparedPtychography``. The three engines then take the same inputs: ``SingleslicePtychography``,
 ``MixedstatePtychography`` and ``MultislicePtychography``.

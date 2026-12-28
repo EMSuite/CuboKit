@@ -116,7 +116,8 @@ agree on the pins.
 `BraggDetector.fillNonFinite(_:rows:columns:)` (a Double or a Float image, in place; returns the count replaced) is the app's
 fill: each NaN or infinite pixel becomes the median of its finite 8-neighbours, 0 when it has none, neighbours read before any
 replacement. `BraggDiskOptions.nonFinitePixels = .neighbourMedian` applies it before any smoothing; it is public for callers that
-fill elsewhere (the origin calibration's Friedel path). A finite image is untouched.
+fill elsewhere (the origin calibration's Friedel path). A finite image is untouched. An image that does not fill `rows x columns`
+throws `CuboBraggError.shapeMismatch` and stays as it was.
 
 ## Probe ring hint
 

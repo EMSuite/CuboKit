@@ -30,16 +30,28 @@ public enum PatternShift: Sendable {
 
 extension VirtualImaging {
     /// A virtual image with py4DSTEM's centring (`centeredOn`, normally the origin map's mean), calibration (`pixelSize`,
-    /// Å⁻¹ per pixel, the geometry given in Å⁻¹) and centre shift. A shift runs on the CPU only.
+    /// Å⁻¹ per pixel, the geometry given in Å⁻¹) and centre shift. A shift runs on the CPU only. `progress` and `isCancelled` as
+    /// in ``image(of:geometry:path:tiling:progress:isCancelled:)``.
     public static func image(of source: some CubeSource, geometry: DetectorGeometry,
                              centeredOn origin: (row: Double, column: Double)?, pixelSize: Double? = nil,
                              shift: MaskShift = .none, path: ComputePath = .cpu,
-                             tiling: ScanTiling = .automatic) async throws -> ScanImage {
+                             tiling: ScanTiling = .automatic, progress: (@Sendable (Double) -> Void)? = nil,
+                             isCancelled: (@Sendable () -> Bool)? = nil) async throws -> ScanImage {
+        try await withInterruption(isCancelled) {
+            try await shiftedImage(of: source, geometry: geometry, centeredOn: origin, pixelSize: pixelSize, shift: shift, path: path,
+                                   tiling: tiling, progress: progress)
+        }
+    }
+
+    private static func shiftedImage(of source: some CubeSource, geometry: DetectorGeometry,
+                                     centeredOn origin: (row: Double, column: Double)?, pixelSize: Double?, shift: MaskShift,
+                                     path: ComputePath, tiling: ScanTiling,
+                                     progress: (@Sendable (Double) -> Void)?) async throws -> ScanImage {
         let shape = source.shape
         let g = try transform(geometry, origin: origin, pixelSize: pixelSize)
         switch shift {
         case .none:
-            return try await image(of: source, geometry: g, path: path, tiling: tiling)
+            return try await image(of: source, geometry: g, path: path, tiling: tiling, progress: progress)
         case .rounded(let map), .bilinear(let map):
             guard path == .cpu else { throw CuboVirtualError.unsupportedOnMetal("a shifted virtual image") }
             try require(map, matches: shape)
@@ -69,8 +81,9 @@ extension VirtualImaging {
                     for i in 0..<n { s.add(Double(tile.values[k * n + i]) * m[i]) }
                     out[first + k] = s.value
                 }
+                progress?(Double(range.upperBound) / Double(shape.scanRows))
             }
-            return ScanImage(scanRows: shape.scanRows, scanColumns: shape.scanColumns, values: out, path: .cpu)
+            return ScanImage(uncheckedRows: shape.scanRows, columns: shape.scanColumns, values: out, path: .cpu)
         }
     }
 
@@ -123,8 +136,17 @@ extension VirtualImaging {
 }
 
 extension VirtualDiffraction {
-    /// The mean and maximum of the patterns each moved by the map's mean minus its origin. CPU.
-    public static func meanAndMax(of source: some CubeSource, shift: PatternShift, tiling: ScanTiling = .automatic)
+    /// The mean and maximum of the patterns each moved by the map's mean minus its origin. CPU. `progress` and `isCancelled` as
+    /// in ``meanAndMax(of:path:tiling:progress:isCancelled:)``.
+    public static func meanAndMax(of source: some CubeSource, shift: PatternShift, tiling: ScanTiling = .automatic,
+                                  progress: (@Sendable (Double) -> Void)? = nil,
+                                  isCancelled: (@Sendable () -> Bool)? = nil)
+        async throws -> (mean: DetectorImage, max: DetectorImage) {
+        try await withInterruption(isCancelled) { try await shiftedMeanAndMax(source, shift, tiling, progress) }
+    }
+
+    private static func shiftedMeanAndMax(_ source: some CubeSource, _ shift: PatternShift, _ tiling: ScanTiling,
+                                          _ progress: (@Sendable (Double) -> Void)?)
         async throws -> (mean: DetectorImage, max: DetectorImage) {
         let shape = source.shape
         let map: OriginMap, fourier: Bool
@@ -160,10 +182,11 @@ extension VirtualDiffraction {
                     maximum[i] = (maximum[i].isNaN || p[i].isNaN) ? .nan : Swift.max(maximum[i], p[i])
                 }
             }
+            progress?(Double(range.upperBound) / Double(shape.scanRows))
         }
         let count = Double(shape.scanCount)
-        return (DetectorImage(detectorRows: qy, detectorColumns: qx, values: sums.map { $0.value / count }, path: .cpu),
-                DetectorImage(detectorRows: qy, detectorColumns: qx, values: maximum, path: .cpu))
+        return (DetectorImage(uncheckedRows: qy, columns: qx, values: sums.map { $0.value / count }, path: .cpu),
+                DetectorImage(uncheckedRows: qy, columns: qx, values: maximum, path: .cpu))
     }
 
     static func fftfreq(_ n: Int) -> [Double] {

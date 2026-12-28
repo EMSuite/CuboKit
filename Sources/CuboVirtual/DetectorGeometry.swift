@@ -42,8 +42,8 @@ public enum DetectorMask {
     /// The mask of `geometry` on a `detectorRows × detectorColumns` grid, row-major.
     public static func make(_ geometry: DetectorGeometry, detectorRows qy: Int, detectorColumns qx: Int) throws
         -> [Float] {
-        guard qy > 0, qx > 0 else { throw CuboError.invalidShape([qy, qx]) }
-        var mask = [Float](repeating: 0, count: qy * qx)
+        let count = try checkedMapCount("A detector mask", rows: qy, columns: qx, elementBytes: MemoryLayout<Float>.stride)
+        var mask = [Float](repeating: 0, count: count)
         switch geometry {
         case .point(let row, let column):
             guard (0..<qy).contains(row), (0..<qx).contains(column) else {

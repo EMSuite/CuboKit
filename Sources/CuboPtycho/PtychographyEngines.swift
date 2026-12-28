@@ -145,6 +145,9 @@ public enum MixedstatePtychography {
     /// intensity. An exactly zero far-field pixel gives no update; its error term is infinite as in py4DSTEM (which sets the
     /// amplitude there to infinity, so the iteration's error is infinite) unless `zeroFarFieldPixelError` is `.finite`,
     /// where it contributes `measured^2`. `errorNormalization` is as for ``SingleslicePtychography``.
+    ///
+    /// `isCancelled` is asked before every pattern of every iteration and throws `CancellationError`; `progress` receives
+    /// `(completedIterations, iterations)` after each iteration, as in ``SingleslicePtychography``.
     public static func reconstruct(amplitudes: [Double], positions: [PtychographyPosition],
                                    object: PtychographyArray, probes: PtychographyStack,
                                    iterations: Int = 8, stepSize: Double = 0.5, normalizationMinimum: Double = 1,
@@ -154,7 +157,9 @@ public enum MixedstatePtychography {
                                    orthogonalizeProbes: Bool = true, fixProbeAperture: Bool = false,
                                    probeSupportMask: [Bool]? = nil,
                                    errorNormalization: PtychographyErrorNormalization = .suppliedAmplitudeEnergy,
-                                   zeroFarFieldPixelError: MixedstateZeroPixelError = .reference) throws -> Result {
+                                   zeroFarFieldPixelError: MixedstateZeroPixelError = .reference,
+                                   isCancelled: (() -> Bool)? = nil,
+                                   progress: ((_ completed: Int, _ total: Int) -> Void)? = nil) throws -> Result {
         let n = probes.rows * probes.columns, count = positions.count, states = probes.count
         guard commonInputsAreValid(amplitudes: amplitudes, positions: positions, probeCount: n, iterations: iterations,
                                    stepSize: stepSize, normalizationMinimum: normalizationMinimum,
@@ -169,7 +174,7 @@ public enum MixedstatePtychography {
         var or = object.real, oi = object.imaginary, pr = probes.real, pi = probes.imaginary
         var errors = [Double]()
         let m = normalizationMinimum
-        for _ in 0..<iterations {
+        for iteration in 0..<iterations {
             var onr = [Double](repeating: 0, count: or.count), oni = onr, pn = onr
             var pnr = [Double](repeating: 0, count: states*n), pni = pnr, on = [Double](repeating: 0, count: n)
             var spectraRe = [[Double]](), spectraIm = [[Double]]()
@@ -180,6 +185,7 @@ public enum MixedstatePtychography {
             }
             var error = 0.0
             for pattern in 0..<count {
+                try checkCancelled(isCancelled)
                 let centre = frame.centre(positions[pattern])
                 let indices = frame.indices(centre.rr, centre.cc)
                 var sr = [[Double]](), si = [[Double]](), fr = [[Double]](), fi = [[Double]]()
@@ -256,6 +262,7 @@ public enum MixedstatePtychography {
             // its orthogonal, intensity-ordered basis.
             if orthogonalizeProbes && states > 1 { (pr, pi) = orthogonalized(pr, pi, states: states, n: n) }
             errors.append(error/intensity)
+            progress?(iteration + 1, iterations)
         }
         return try Result(object: PtychographyArray(rows: object.rows, columns: object.columns, real: or, imaginary: oi),
                           probes: PtychographyStack(count: states, rows: probes.rows, columns: probes.columns, real: pr, imaginary: pi),
@@ -431,6 +438,11 @@ public enum MultislicePtychography {
               wavelength.isFinite, wavelength > 0, !sliceThicknesses.isEmpty, sliceThicknesses.allSatisfy(\.isFinite) else {
             throw PtychographyError.invalidInput
         }
+        let count = try checkedMapCount("The propagators", rows: rows, columns: columns,
+                                        elementBytes: 2 * MemoryLayout<Double>.stride)
+        guard let total = checkedProduct(count, sliceThicknesses.count) else { throw PtychographyError.invalidInput }
+        try MemoryCapExceeded.check("The propagators of \(sliceThicknesses.count) slices", count: total,
+                                    elementBytes: 2 * MemoryLayout<Double>.stride, cap: MemoryCapExceeded.defaultCap())
         var re = [Double](), im = [Double]()
         for dz in sliceThicknesses {
             for r in 0..<rows { for c in 0..<columns {
@@ -451,6 +463,9 @@ public enum MultislicePtychography {
     /// (`identical_slices`), then the amplitude cap or unit amplitude (`purePhaseObject`) applies to all slices; then the
     /// probe constraints as in ``SingleslicePtychography`` (which also describes `errorNormalization`). Tilted propagators, the z-regularisation filter and TV denoising
     /// are absent.
+    ///
+    /// `isCancelled` is asked before every pattern of every iteration and throws `CancellationError`; `progress` receives
+    /// `(completedIterations, iterations)` after each iteration, as in ``SingleslicePtychography``.
     public static func reconstruct(amplitudes: [Double], positions: [PtychographyPosition],
                                    object: PtychographyStack, probe: PtychographyArray, sliceThicknesses: [Double],
                                    wavelength: Double, rowSampling: Double, columnSampling: Double,
@@ -460,7 +475,9 @@ public enum MultislicePtychography {
                                    probeAmplitudeRelativeRadius: Double = 0.5,
                                    probeAmplitudeRelativeWidth: Double = 0.05, fixProbeAperture: Bool = false,
                                    probeSupportMask: [Bool]? = nil,
-                                   errorNormalization: PtychographyErrorNormalization = .suppliedAmplitudeEnergy) throws -> Result {
+                                   errorNormalization: PtychographyErrorNormalization = .suppliedAmplitudeEnergy,
+                                   isCancelled: (() -> Bool)? = nil,
+                                   progress: ((_ completed: Int, _ total: Int) -> Void)? = nil) throws -> Result {
         let n = probe.real.count, count = positions.count, slices = object.count, plane = object.rows * object.columns
         guard commonInputsAreValid(amplitudes: amplitudes, positions: positions, probeCount: n, iterations: iterations,
                                    stepSize: stepSize, normalizationMinimum: normalizationMinimum,
@@ -490,13 +507,14 @@ public enum MultislicePtychography {
             frame.fft.transform(&re, &im, inverse: true)
         }
 
-        for _ in 0..<iterations {
+        for iteration in 0..<iterations {
             var onr = [Double](repeating: 0, count: or.count), oni = onr, pn = onr
             var pnr = [Double](repeating: 0, count: n), pni = pnr, on = pnr
             var spectrumRe = pr, spectrumIm = pi
             frame.fft.transform(&spectrumRe, &spectrumIm, inverse: false)
             var error = 0.0
             for pattern in 0..<count {
+                try checkCancelled(isCancelled)
                 let centre = frame.centre(positions[pattern])
                 let indices = frame.indices(centre.rr, centre.cc)
                 // forward
@@ -581,6 +599,7 @@ public enum MultislicePtychography {
             }
             if let mask = probeSupportMask { supportConstraint(&pr, &pi, mask: mask) }     // not gated on fix_probe (py4DSTEM)
             errors.append(error/intensity)
+            progress?(iteration + 1, iterations)
         }
         return try Result(object: PtychographyStack(count: slices, rows: object.rows, columns: object.columns, real: or, imaginary: oi),
                           probe: PtychographyArray(rows: probe.rows, columns: probe.columns, real: pr, imaginary: pi),

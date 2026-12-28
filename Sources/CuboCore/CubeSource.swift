@@ -16,8 +16,11 @@ public struct DiffractionPattern: Sendable, Equatable {
         guard detectorRows > 0, detectorColumns > 0 else {
             throw CuboError.invalidShape([detectorRows, detectorColumns])
         }
-        guard values.count == detectorRows * detectorColumns else {
-            throw CuboError.valueCountMismatch(expected: detectorRows * detectorColumns, received: values.count)
+        guard let expected = checkedProduct(detectorRows, detectorColumns) else {
+            throw CuboError.invalidShape([detectorRows, detectorColumns])
+        }
+        guard values.count == expected else {
+            throw CuboError.valueCountMismatch(expected: expected, received: values.count)
         }
         self.detectorRows = detectorRows
         self.detectorColumns = detectorColumns

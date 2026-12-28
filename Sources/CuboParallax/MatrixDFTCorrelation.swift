@@ -69,6 +69,19 @@ package enum MatrixDFTCorrelation {
         )
     }
 
+    /// The side of the patch, `ceil(1.5 * upsampleFactor)`. Throws `MemoryCapExceeded` when the patch and its kernels would not
+    /// fit in memory (an upsampling factor of a hundred thousand, say).
+    @discardableResult
+    package static func checkedPatchSize(upsampleFactor: Int, width: Int, height: Int) throws -> Int {
+        let p = checkedInt(ceil(1.5 * Double(upsampleFactor))) ?? Int.max
+        // The angles, sines and cosines of both axes, their products and the patch itself: at most eight p x (width + height + p).
+        let side: Int? = p <= Int.max / 4 ? p + width + height : nil
+        let count = side.flatMap { checkedProduct(p, $0) } ?? Int.max
+        try MemoryCapExceeded.check("The upsampled correlation at factor \(upsampleFactor)", count: count,
+                                    elementBytes: 8 * MemoryLayout<Double>.stride, cap: MemoryCapExceeded.defaultCap())
+        return p
+    }
+
     /// Refine the initial parabolic peak on a local matrix-DFT patch.
     package static func refine(
         correlationRe: [Double],
@@ -90,7 +103,7 @@ package enum MatrixDFTCorrelation {
         row = (row * u).rounded(.toNearestOrEven) / u
         column = (column * u).rounded(.toNearestOrEven) / u
 
-        let patchSize = Int(ceil(1.5 * u))
+        let patchSize = try checkedPatchSize(upsampleFactor: upsampleFactor, width: width, height: height)
         let globalShift = floor(Double(patchSize) / 2)
         let patch = dftUpsampleOfConjugate(
             correlationRe: correlationRe, correlationIm: correlationIm,

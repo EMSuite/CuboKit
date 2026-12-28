@@ -45,7 +45,7 @@ public struct ScanField: Sendable, Equatable, Codable {
 
     /// One value per scan position, row-major; the count must be `scanRows * scanColumns`.
     public init(scanRows: Int, scanColumns: Int, values: [Double]) throws {
-        guard scanRows > 0, scanColumns > 0, values.count == scanRows * scanColumns else {
+        guard scanRows > 0, scanColumns > 0, fills(values.count, rows: scanRows, columns: scanColumns) else {
             throw CalibrationError.invalidField("\(values.count) values for a \(scanRows) x \(scanColumns) scan")
         }
         self.scanRows = scanRows; self.scanColumns = scanColumns; self.values = values
@@ -263,20 +263,21 @@ public struct Calibration: Sendable, Equatable, Codable {
 
     // MARK: coordinate axes and grids (DataCube.calibrate)
 
-    /// The calibrated scan-row axis, `arange(scanRows) * R_pixel_size` (py4DSTEM `dim_rx`).
-    public func scanRowAxis(count: Int) -> [Double] { (0..<count).map { Double($0) * scanPixelSize } }
+    /// The calibrated scan-row axis, `arange(scanRows) * R_pixel_size` (py4DSTEM `dim_rx`); empty for a negative
+    /// count, as `arange`.
+    public func scanRowAxis(count: Int) -> [Double] { (0..<max(0, count)).map { Double($0) * scanPixelSize } }
     /// The calibrated scan-column axis (`dim_ry`).
     public func scanColumnAxis(count: Int) -> [Double] { scanRowAxis(count: count) }
     /// The calibrated detector-row axis, `(arange(detectorRows) - mean origin row) * Q_pixel_size` (`dim_qx`); the origin is
     /// 0 when none is set.
     public func detectorRowAxis(count: Int) -> [Double] {
         let o = originMeanRow ?? 0
-        return (0..<count).map { (Double($0) - o) * detectorPixelSize }
+        return (0..<max(0, count)).map { (Double($0) - o) * detectorPixelSize }
     }
     /// The calibrated detector-column axis (`dim_qy`).
     public func detectorColumnAxis(count: Int) -> [Double] {
         let o = originMeanColumn ?? 0
-        return (0..<count).map { (Double($0) - o) * detectorPixelSize }
+        return (0..<max(0, count)).map { (Double($0) - o) * detectorPixelSize }
     }
 
     /// `qxx`, the calibrated row coordinate of every detector pixel (`rows x columns`, equal in value to the transpose of

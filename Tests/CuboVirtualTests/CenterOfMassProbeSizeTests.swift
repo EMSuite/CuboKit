@@ -93,7 +93,7 @@ enum CenterOfMassPins {
             let pattern: DetectorImage
             if kind == "given" {
                 let shape = e["shape"] as! [Int]
-                pattern = DetectorImage(detectorRows: shape[0], detectorColumns: shape[1],
+                pattern = try DetectorImage(detectorRows: shape[0], detectorColumns: shape[1],
                                         values: CenterOfMassPins.doubles(e["pattern_values"]), path: .cpu)
             } else {
                 let cube = try MappedCube(npy: CenterOfMassPins.cubeURL(name))

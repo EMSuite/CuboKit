@@ -33,6 +33,7 @@ public enum IDPC {
     /// Mean-subtracts each component before padding and the phase after cropping.
     /// Sampling sets spatial units; `gradientScale` converts input values to a gradient.
     /// The field must already be rotated/transposed into the scan frame by the caller.
+    /// A padded grid that would not fit in memory throws `MemoryCapExceeded`.
     public static func integrate(_ field: ScanVectorField, rowSampling: Double = 1,
                                  columnSampling: Double = 1, gradientScale: Double = 1,
                                  regularization: Double = 1e-4,
@@ -53,6 +54,7 @@ public enum IDPC {
         guard nr <= Int.max/nc, nr*nc <= Int.max/MemoryLayout<Double>.stride else {
             throw CuboPhaseError.invalidParameter("iDPC padded element count overflows")
         }
+        _ = try checkedMapCount("The iDPC grid", rows: nr, columns: nc, elementBytes: 4 * MemoryLayout<Double>.stride)
         let qmax = pow(0.5/rowSampling,2)+pow(0.5/columnSampling,2)
         let epsilon = regularization*qmax
         guard qmax.isFinite, qmax > 0, epsilon.isFinite else {

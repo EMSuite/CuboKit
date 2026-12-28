@@ -39,7 +39,7 @@ public enum CenterOfMass {
             }
         }
         func image(_ v: [Double]) -> ScanImage {
-            ScanImage(scanRows: shape.scanRows, scanColumns: shape.scanColumns, values: v, path: path)
+            ScanImage(uncheckedRows: shape.scanRows, columns: shape.scanColumns, values: v, path: path)
         }
         return CenterOfMassMaps(row: image(zip(sums.r, sums.s).map { $0 / $1 }),
                                 column: image(zip(sums.c, sums.s).map { $0 / $1 }),

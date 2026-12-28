@@ -54,11 +54,11 @@ private func hotPixelPins() throws -> [HotPixelPin] {
                 let want = referenceReplace(frame,rows:rows,columns:columns,mask:mask)
                 let replacer = try HotPixelFilter.Replacer(rows:rows,columns:columns,mask:mask)
                 var got = frame
-                replacer.apply(to:&got)
+                try replacer.apply(to:&got)
                 #expect(got.map(\.bitPattern) == want.map(\.bitPattern))
                 // Offset frame inside a larger buffer; neighbours untouched.
                 var padded = [Float](repeating:7,count:3)+frame+[Float](repeating:9,count:2)
-                replacer.apply(to:&padded,base:3)
+                try replacer.apply(to:&padded,base:3)
                 #expect(Array(padded[3..<3+frame.count]).map(\.bitPattern) == want.map(\.bitPattern))
                 #expect(padded.prefix(3).allSatisfy { $0 == 7 } && padded.suffix(2).allSatisfy { $0 == 9 })
                 let viaPublic = try HotPixelFilter.replacing(frame,rows:rows,columns:columns,mask:mask)
@@ -90,10 +90,10 @@ private func hotPixelPins() throws -> [HotPixelPin] {
         }
         let replacer = try HotPixelFilter.Replacer(rows:rows,columns:columns,mask:mask)
         var work = base
-        let fast = clock.measure {
+        let fast = try clock.measure {
             for _ in 0..<patterns {
                 work.withUnsafeMutableBufferPointer { $0.baseAddress!.update(from:base,count:base.count) }
-                replacer.apply(to:&work); sink += work[5]
+                try replacer.apply(to:&work); sink += work[5]
             }
         }
         func ms(_ d: Duration) -> Double { (Double(d.components.seconds)*1e3+Double(d.components.attoseconds)/1e15)/Double(patterns) }

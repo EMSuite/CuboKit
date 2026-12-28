@@ -35,7 +35,7 @@ enum CPUReducers {
             }
             progress?(Double(range.upperBound) / Double(shape.scanRows))
         }
-        return ScanImage(scanRows: shape.scanRows, scanColumns: shape.scanColumns, values: out, path: .cpu)
+        return ScanImage(uncheckedRows: shape.scanRows, columns: shape.scanColumns, values: out, path: .cpu)
     }
 
     /// Mean and maximum pattern: per position in scan order, each pixel widened to Double and added with a compensated
@@ -90,9 +90,9 @@ enum CPUReducers {
         }
         let count = Double(shape.scanCount)
         let mean = (0..<n).map { CompensatedSum.value(sum: sum[$0], correction: correction[$0]) / count }
-        return (DetectorImage(detectorRows: shape.detectorRows, detectorColumns: shape.detectorColumns,
+        return (DetectorImage(uncheckedRows: shape.detectorRows, columns: shape.detectorColumns,
                               values: mean, path: .cpu),
-                DetectorImage(detectorRows: shape.detectorRows, detectorColumns: shape.detectorColumns,
+                DetectorImage(uncheckedRows: shape.detectorRows, columns: shape.detectorColumns,
                               values: maximum.map(Double.init), path: .cpu))
     }
 }

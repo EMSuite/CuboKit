@@ -4,6 +4,7 @@
 //  mac4DSTEM variants, and the errors. Rows and columns, never x and y: py4DSTEM's qx is the row here.
 //
 
+import CuboCore
 import Foundation
 
 /// One detected Bragg reflection, in detector pixels. `row` is py4DSTEM's `qx`, `column` its `qy`.
@@ -197,8 +198,17 @@ public struct BraggVectors: Sendable, Equatable {
     /// `scanRows · scanColumns` lists, each in the order the detection returned.
     public let peaks: [[BraggPeak]]
 
-    public init(scanRows: Int, scanColumns: Int, peaks: [[BraggPeak]]) {
-        precondition(peaks.count == scanRows * scanColumns, "BraggVectors: \(peaks.count) lists for \(scanRows) × \(scanColumns)")
+    /// Throws `CuboBraggError.shapeMismatch` unless `peaks` holds `scanRows * scanColumns` lists.
+    public init(scanRows: Int, scanColumns: Int, peaks: [[BraggPeak]]) throws {
+        guard fills(peaks.count, rows: scanRows, columns: scanColumns) else {
+            throw CuboBraggError.shapeMismatch("\(peaks.count) peak lists for a \(scanRows) × \(scanColumns) scan")
+        }
+        self.init(uncheckedRows: scanRows, columns: scanColumns, peaks: peaks)
+    }
+
+    /// For the kit's own results, which hold one list per position by construction.
+    package init(uncheckedRows scanRows: Int, columns scanColumns: Int, peaks: [[BraggPeak]]) {
+        assert(peaks.count == scanRows * scanColumns)
         self.scanRows = scanRows
         self.scanColumns = scanColumns
         self.peaks = peaks

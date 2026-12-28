@@ -130,17 +130,23 @@ public enum NPYFile {
     }
 
     /// Writes `values` (C order) as a version 1.0 `.npy` file of `shape`, as `np.save` does (header padded with spaces
-    /// to a 64-byte boundary, ending in a newline). Float32 only; the kit's own fixtures and exports.
+    /// to a 64-byte boundary, ending in a newline). Float32 only; the kit's own fixtures and exports. Throws
+    /// `CuboError.invalidShape` for a negative extent, a product that does not fit an `Int`, or a shape whose text is longer than
+    /// the 65535 bytes a version 1.0 header holds.
     public static func write(_ values: [Float], shape: [Int], to url: URL) throws {
-        guard shape.reduce(1, *) == values.count else {
-            throw CuboError.valueCountMismatch(expected: shape.reduce(1, *), received: values.count)
+        // The zero first: [0, Int.max, Int.max] is an empty array, not an overflow.
+        guard shape.allSatisfy({ $0 >= 0 }) else { throw CuboError.invalidShape(shape) }
+        let expected = shape.contains(0) ? 0 : shape.reduce(Optional(1)) { product, extent in product.flatMap { checkedProduct($0, extent) } }
+        guard let expected else { throw CuboError.invalidShape(shape) }
+        guard expected == values.count else {
+            throw CuboError.valueCountMismatch(expected: expected, received: values.count)
         }
         let shapeText = shape.count == 1 ? "(\(shape[0]),)" : "(" + shape.map(String.init).joined(separator: ", ") + ")"
         var dict = "{'descr': '<f4', 'fortran_order': False, 'shape': \(shapeText), }"
         let unpadded = 10 + dict.utf8.count + 1
         dict += String(repeating: " ", count: (64 - unpadded % 64) % 64) + "\n"
         var data = Data(magic + [1, 0])
-        let length = UInt16(dict.utf8.count)
+        guard let length = UInt16(exactly: dict.utf8.count) else { throw CuboError.invalidShape(shape) }
         data.append(contentsOf: [UInt8(length & 0xFF), UInt8(length >> 8)])
         data.append(contentsOf: Array(dict.utf8))
         values.withUnsafeBufferPointer { data.append(Data(buffer: $0)) }

@@ -14,7 +14,7 @@ import CuboBragg
         await #expect(throws: CuboBraggError.self) {
             _ = try await BraggVectorClassification.classPattern(of: source, classImage: [Double](repeating: 0, count: 9))
         }
-        let vectors = BraggVectors(scanRows: 3, scanColumns: 3, peaks: [[BraggPeak]](repeating: [], count: 9))
+        let vectors = try BraggVectors(scanRows: 3, scanColumns: 3, peaks: [[BraggPeak]](repeating: [], count: 9))
         await #expect(throws: CuboBraggError.self) {
             _ = try await BraggVectorClassification.classPatternWithoutBraggScattering(
                 of: source, classImage: [Double](repeating: 0, count: 9), vectors: vectors, radius: 1, originRow: 2, originColumn: 2)

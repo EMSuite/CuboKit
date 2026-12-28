@@ -4,6 +4,7 @@
 //  by the detector axis they lie along: `row` is py4DSTEM's x (the first detector axis), `column` its y.
 //
 
+import CuboCore
 import Foundation
 
 public struct ScanVectorField: Sendable, Equatable {
@@ -16,8 +17,8 @@ public struct ScanVectorField: Sendable, Equatable {
 
     public init(scanRows: Int, scanColumns: Int, row: [Double], column: [Double]) throws {
         guard scanRows > 0, scanColumns > 0 else { throw CuboPhaseError.invalidField("a field needs a positive shape") }
-        guard row.count == scanRows * scanColumns, column.count == row.count else {
-            throw CuboPhaseError.invalidField("a \(scanRows) × \(scanColumns) field needs \(scanRows * scanColumns) values per component")
+        guard fills(row.count, rows: scanRows, columns: scanColumns), column.count == row.count else {
+            throw CuboPhaseError.invalidField("a \(scanRows) × \(scanColumns) field needs that many values per component (\(row.count) and \(column.count) given)")
         }
         self.scanRows = scanRows
         self.scanColumns = scanColumns

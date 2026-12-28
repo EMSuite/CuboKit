@@ -27,8 +27,8 @@ private let pin: Pin = {
     return try! decoder.decode(Pin.self, from: Data(contentsOf: url))
 }()
 
-private let vectors = BraggVectors(scanRows: pin.scan[0], scanColumns: pin.scan[1],
-                                   peaks: pin.peaks.map { $0.map { BraggPeak(row: $0[0], column: $0[1], intensity: $0[2]) } })
+private let vectors = try! BraggVectors(scanRows: pin.scan[0], scanColumns: pin.scan[1],
+                                        peaks: pin.peaks.map { $0.map { BraggPeak(row: $0[0], column: $0[1], intensity: $0[2]) } })
 
 /// The largest |got − want| / (atol + rtol·|want|); at most 1 passes.
 private func worst(_ got: [Double], _ want: [Double], rtol: Double = 1e-7, atol: Double = 1e-12) -> Double {
@@ -54,8 +54,8 @@ private func model(_ label: String) -> (OriginFitModel, Bool) {
 }
 
 @Suite struct BraggOriginTests {
-    @Test func rawHistogramMatchesPy4DSTEM() {
-        let map = BraggOrigin.rawHistogram(vectors, rows: pin.detector[0], columns: pin.detector[1])
+    @Test func rawHistogramMatchesPy4DSTEM() throws {
+        let map = try BraggOrigin.rawHistogram(vectors, rows: pin.detector[0], columns: pin.detector[1])
         let w = worst(map, pin.histogram)
         print("raw Bragg vector map: worst gap / bound = \(w)")
         #expect(w <= 1)
@@ -101,18 +101,18 @@ private func model(_ label: String) -> (OriginFitModel, Bool) {
         #expect(fit.used.filter { $0 }.count == m.row.count - 2)
     }
 
-    @Test func refusesBadInput() {
-        let bad = BraggVectors(scanRows: 1, scanColumns: 1, peaks: [[BraggPeak(row: .nan, column: 1, intensity: 1)]])
+    @Test func refusesBadInput() throws {
+        let bad = try BraggVectors(scanRows: 1, scanColumns: 1, peaks: [[BraggPeak(row: .nan, column: 1, intensity: 1)]])
         #expect(throws: CuboBraggError.self) { try BraggOrigin.measure(bad, detectorRows: 8, detectorColumns: 8) }
         #expect(throws: CuboBraggError.self) { try BraggOrigin.measure(vectors, detectorRows: 0, detectorColumns: 8) }
-        let empty = BraggVectors(scanRows: 2, scanColumns: 2, peaks: [[], [], [], []])
+        let empty = try BraggVectors(scanRows: 2, scanColumns: 2, peaks: [[], [], [], []])
         #expect(throws: OriginFitError.self) {
             try BraggOrigin.fit(try BraggOrigin.measure(empty, detectorRows: 8, detectorColumns: 8))
         }
     }
 
     @Test func symmetryGuessFindsTheBeamUnderABrighterReflection() throws {
-        let bright = BraggVectors(scanRows: pin.scan[0], scanColumns: pin.scan[1],
+        let bright = try BraggVectors(scanRows: pin.scan[0], scanColumns: pin.scan[1],
                                   peaks: pin.symmetry.peaks.map { $0.map { BraggPeak(row: $0[0], column: $0[1], intensity: $0[2]) } })
         let guess = try #require(try BraggOrigin.symmetryCenterGuess(bright, detectorRows: pin.detector[0],
                                                                      detectorColumns: pin.detector[1]))
@@ -126,7 +126,7 @@ private func model(_ label: String) -> (OriginFitModel, Bool) {
         let planted = try #require(try BraggOrigin.symmetryCenterGuess(vectors, detectorRows: pin.detector[0],
                                                                        detectorColumns: pin.detector[1]))
         #expect(planted == BraggDetectorCenter(row: pin.symmetry.planedGuess[0], column: pin.symmetry.planedGuess[1]))
-        let none = BraggVectors(scanRows: 1, scanColumns: 2, peaks: [[], []])
+        let none = try BraggVectors(scanRows: 1, scanColumns: 2, peaks: [[], []])
         #expect(try BraggOrigin.symmetryCenterGuess(none, detectorRows: 8, detectorColumns: 8) == nil)
     }
 
@@ -154,7 +154,7 @@ private func model(_ label: String) -> (OriginFitModel, Bool) {
             peaks.append(contentsOf: repeatElement(peak, count: n))
         }
         #expect(peaks.count == 261_845)   // Swift rounds half away from zero; NumPy rint, to even, gives 261,844
-        let sige = BraggVectors(scanRows: 1, scanColumns: 1, peaks: [peaks])
+        let sige = try BraggVectors(scanRows: 1, scanColumns: 1, peaks: [peaks])
         let guess = try #require(try BraggOrigin.symmetryCenterGuess(sige, detectorRows: 128, detectorColumns: 128))
         #expect(guess == BraggDetectorCenter(row: 64, column: 64))
     }

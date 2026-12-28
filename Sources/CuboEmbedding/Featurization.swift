@@ -17,7 +17,7 @@ public struct FeatureMatrix: Sendable, Equatable {
     public let values: [Double]
 
     public init(rows: Int, columns: Int, values: [Double]) throws {
-        guard rows >= 0, columns >= 0, values.count == rows * columns else {
+        guard fills(values.count, rows: rows, columns: columns) else {
             throw FeaturizationError.invalidInput("values.count \(values.count) is not rows \(rows) × columns \(columns)")
         }
         self.rows = rows
@@ -55,7 +55,7 @@ public struct Featurization: Sendable, Equatable {
 
     /// `Featurization(features, R_Nx, R_Ny, name)` for a `positions × featureCount` matrix.
     public init(features: FeatureMatrix, scanRows: Int, scanColumns: Int, name: String = "") throws {
-        guard scanRows > 0, scanColumns > 0, features.rows == scanRows * scanColumns else {
+        guard scanRows > 0, scanColumns > 0, fills(features.rows, rows: scanRows, columns: scanColumns) else {
             throw FeaturizationError.invalidInput("features have \(features.rows) rows, the scan has \(scanRows) × \(scanColumns) positions")
         }
         self.features = features
@@ -193,7 +193,7 @@ public struct Featurization: Sendable, Equatable {
         var saved = [FeatureMatrix]()
         var bestMatrix: FeatureMatrix?
         for _ in 0..<numModels {
-            if randomSeed == nil { seed = UInt32(rng.randint(5000)) }
+            if randomSeed == nil { seed = UInt32(try rng.randint(5000)) }
             var components = maxComponents
             var reconstruction = 0.0
             var counter = 0
@@ -305,7 +305,7 @@ public struct Featurization: Sendable, Equatable {
         var seed = randomSeed ?? 0
         var fits = [GaussianMixture.Fit]()
         for _ in 0..<numModels {
-            if randomSeed == nil { seed = UInt32(rng.randint(5000)) }
+            if randomSeed == nil { seed = UInt32(try rng.randint(5000)) }
             for count in components {
                 for type in covarianceTypes {
                     if isCancelled?() == true { throw CancellationError() }
@@ -329,7 +329,7 @@ public struct Featurization: Sendable, Equatable {
     /// columns `weights` has.
     public static func classPatterns(weights: FeatureMatrix, patterns: [Float], pixelCount: Int,
                                      threshold: Double) throws -> [[Double]] {
-        guard pixelCount > 0, patterns.count == weights.rows * pixelCount else {
+        guard pixelCount > 0, fills(patterns.count, rows: weights.rows, columns: pixelCount) else {
             throw FeaturizationError.invalidInput("patterns.count \(patterns.count) is not positions \(weights.rows) × pixels \(pixelCount)")
         }
         return (0..<weights.columns).map { l in

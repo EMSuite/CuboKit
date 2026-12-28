@@ -218,8 +218,4 @@ extension SingleslicePtychography {
                           probe: PtychographyArray(rows: rows, columns: columns, real: pr.doubles, imaginary: pi.doubles),
                           errors: errors, positions: positions)
     }
-
-    static func checkCancelled(_ isCancelled: (() -> Bool)?) throws {
-        if isCancelled?() == true { throw CancellationError() }
-    }
 }

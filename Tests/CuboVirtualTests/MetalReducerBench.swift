@@ -129,16 +129,14 @@ struct MetalReducerBench {
             for r in ranges {
                 let positions = r.count * shape.scanColumns
                 try await metal.run(metal.sumAndMax, threads: n, buffers: [staging, sums, maxima],
-                                    dims: .init(positions: UInt32(positions), detectorRows: UInt32(shape.detectorRows),
-                                                detectorColumns: UInt32(shape.detectorColumns)))
+                                    dims: .init(positions: positions, shape: shape))
             }
         })
         for r in ranges {
             guard let c = metal.queue.makeCommandBuffer(), let e = c.makeComputeCommandEncoder() else { break }
             e.setComputePipelineState(metal.sumAndMax)
             e.setBuffer(staging, offset: 0, index: 0); e.setBuffer(sums, offset: 0, index: 1); e.setBuffer(maxima, offset: 0, index: 2)
-            var d = MetalContext.Dims(positions: UInt32(r.count * shape.scanColumns), detectorRows: UInt32(shape.detectorRows),
-                                      detectorColumns: UInt32(shape.detectorColumns))
+            var d = try MetalContext.Dims(positions: r.count * shape.scanColumns, shape: shape)
             e.setBytes(&d, length: MemoryLayout<MetalContext.Dims>.stride, index: 3)
             let width = min(metal.sumAndMax.maxTotalThreadsPerThreadgroup, metal.sumAndMax.threadExecutionWidth * 4)
             e.dispatchThreads(MTLSize(width: n, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: width, height: 1, depth: 1))

@@ -40,7 +40,7 @@ public enum GaussianMixture {
 
         /// The `components`-column responsibilities of `x` (`rows × columns`) under this model (`predict_proba`).
         public func probabilities(of x: [Double], rows n: Int) throws -> [Double] {
-            guard n > 0, x.count == n * columns else {
+            guard n > 0, fills(x.count, rows: n, columns: columns) else {
                 throw FeaturizationError.invalidInput("x.count \(x.count) is not rows \(n) × columns \(columns)")
             }
             return GaussianMixture.responsibilities(self, x, n).logResp.map { exp($0) }
@@ -61,7 +61,7 @@ public enum GaussianMixture {
 
         /// The Bayesian information criterion of `x` under this model (`bic`).
         public func bic(of x: [Double], rows n: Int) throws -> Double {
-            guard n > 0, x.count == n * columns else {
+            guard n > 0, fills(x.count, rows: n, columns: columns) else {
                 throw FeaturizationError.invalidInput("x.count \(x.count) is not rows \(n) × columns \(columns)")
             }
             let score = GaussianMixture.responsibilities(self, x, n).logProbNorm.reduce(0, +) / Double(n)
@@ -93,10 +93,18 @@ public enum GaussianMixture {
                            covarianceType: CovarianceType = .full, seed: UInt32, regCovar: Double = 1e-6,
                            tolerance: Double = 1e-3, maxIterations: Int = 100,
                            isCancelled: (@Sendable () -> Bool)? = nil) throws -> Fit {
-        guard n >= 2, d > 0, x.count == n * d else {
+        guard n >= 2, d > 0, fills(x.count, rows: n, columns: d) else {
             throw FeaturizationError.invalidInput("x.count \(x.count) is not rows \(n) × columns \(d), or fewer than two rows")
         }
         guard k >= 1, k <= n else { throw FeaturizationError.invalidInput("components \(k) must be in 1...\(n)") }
+        let covariances = switch covarianceType {
+        case .full: isAllocatable(rows: d, columns: d, matrices: k)
+        case .tied: isAllocatable(rows: d, columns: d)
+        case .diag, .spherical: isAllocatable(rows: k, columns: d)
+        }
+        guard covariances, isAllocatable(rows: n, columns: k) else {
+            throw FeaturizationError.invalidInput("\(k) components for \(n) rows × \(d) columns do not fit in memory")
+        }
         guard regCovar >= 0, tolerance >= 0, maxIterations >= 1 else {
             throw FeaturizationError.invalidInput("regCovar and tolerance must not be negative and maxIterations at least 1")
         }
@@ -367,7 +375,7 @@ public enum GaussianMixture {
         }
         let trials = 2 + Int(log(Double(k)))
         var centres = [Int]()
-        centres.append(rng.choice(probabilities: [Double](repeating: 1.0 / Double(n), count: n)))
+        centres.append(try rng.choice(probabilities: [Double](repeating: 1.0 / Double(n), count: n)))
         var closest = distances(from: centres[0])
         var potential = closest.reduce(0, +)
         for _ in 1..<max(1, k) {

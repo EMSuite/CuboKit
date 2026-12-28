@@ -242,7 +242,7 @@ public struct BraggVectorClassification: Sendable, Equatable {
     /// Sets the classes directly (py4DSTEM lets the attributes `W`, `H` and `N_c` be assigned): `w` is `featureCount × classCount`
     /// and `h` is `classCount × positionCount`, row-major. Discards any candidate.
     public mutating func setClasses(w: [Double], h: [Double], classCount: Int) throws {
-        guard classCount >= 1, w.count == featureCount * classCount, h.count == classCount * positionCount else {
+        guard classCount >= 1, fills(w.count, rows: featureCount, columns: classCount), fills(h.count, rows: classCount, columns: positionCount) else {
             throw CuboBraggError.shapeMismatch("W must be \(featureCount) x \(classCount) and H \(classCount) x \(positionCount)")
         }
         self.classCount = classCount

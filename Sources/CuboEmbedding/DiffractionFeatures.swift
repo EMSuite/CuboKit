@@ -20,8 +20,11 @@ public enum DiffractionFeatures {
     /// `log1pf`, the order of the cell sums; measured in `docs/embedding.md`), and exactly on a pattern of zeros.
     public static func binnedVector(pattern: [Float], rows qy: Int, columns qx: Int, binnedSize: Int,
                                     implementation: Implementation = .scalar) throws -> [Float] {
-        guard qy > 0, qx > 0, binnedSize > 0, pattern.count == qy * qx else {
+        guard qy > 0, qx > 0, binnedSize > 0, fills(pattern.count, rows: qy, columns: qx) else {
             throw EmbeddingError.invalidShape("pattern.count \(pattern.count) is not rows \(qy) × columns \(qx), or binnedSize is not positive")
+        }
+        guard isAllocatable(rows: binnedSize, columns: binnedSize) else {
+            throw EmbeddingError.invalidShape("\(binnedSize) × \(binnedSize) cells do not fit in memory")
         }
         return pattern.withUnsafeBufferPointer {
             binned($0, qy, qx, binnedSize, implementation)
@@ -31,8 +34,11 @@ public enum DiffractionFeatures {
     /// The same, for one pattern inside a larger buffer (`pattern` is the `rows × columns` slice, no copy needed).
     public static func binnedVector(pattern: UnsafeBufferPointer<Float>, rows qy: Int, columns qx: Int,
                                     binnedSize: Int, implementation: Implementation = .scalar) throws -> [Float] {
-        guard qy > 0, qx > 0, binnedSize > 0, pattern.count == qy * qx else {
+        guard qy > 0, qx > 0, binnedSize > 0, fills(pattern.count, rows: qy, columns: qx) else {
             throw EmbeddingError.invalidShape("pattern.count \(pattern.count) is not rows \(qy) × columns \(qx), or binnedSize is not positive")
+        }
+        guard isAllocatable(rows: binnedSize, columns: binnedSize) else {
+            throw EmbeddingError.invalidShape("\(binnedSize) × \(binnedSize) cells do not fit in memory")
         }
         return binned(pattern, qy, qx, binnedSize, implementation)
     }

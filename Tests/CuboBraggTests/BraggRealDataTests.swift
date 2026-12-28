@@ -39,7 +39,7 @@ struct BraggRealData {
     var cases: [[String: Any]] { meta["cases"] as! [[String: Any]] }
 
     func image(_ values: [Double], _ s: [String: Any]) -> DetectorImage {
-        DetectorImage(detectorRows: s["rows"] as! Int, detectorColumns: s["columns"] as! Int, values: values, path: .cpu)
+        try! DetectorImage(detectorRows: s["rows"] as! Int, detectorColumns: s["columns"] as! Int, values: values, path: .cpu)
     }
 
     /// The scene's probe radius and kernel built as the user builds them; what differs from py4DSTEM.

@@ -11,9 +11,9 @@
 import CuboCore
 import Foundation
 
-/// Which algorithm `OriginMeasurement.measure(of:radius:radiusScale:estimator:path:tiling:progress:)` runs.
+/// Which algorithm `OriginMeasurement.measure(of:radius:radiusScale:estimator:path:tiling:progress:isCancelled:)` runs.
 public enum OriginEstimator: Sendable, Hashable {
-    /// py4DSTEM's `get_origin` as `OriginMeasurement.measure(of:radius:radiusScale:tiling:)` runs it: Double, the Gaussian
+    /// py4DSTEM's `get_origin` as `OriginMeasurement.measure(of:radius:radiusScale:tiling:progress:isCancelled:)` runs it: Double, the Gaussian
     /// argmax and one centre of mass. CPU only.
     case py4DSTEM
     /// The iterated-window estimator, in Float32. Coarse step: the brightest block of the pattern cut into `bin × bin`
@@ -21,7 +21,8 @@ public enum OriginEstimator: Sendable, Hashable {
     /// `(first + last) / 2`. Refinement: up to `passes` centres of mass on the previous centre, over the pixels within
     /// `max(radius · radiusScale, radius + minimumMargin)` of it (boundary included), intensities clamped at 0; a pass with
     /// no mass keeps the last centre and stops, a pass that moves the centre by under 1e-4 pixel stops after taking it.
-    /// Non-finite pixels read as the median of their finite 8 neighbours (0 when none).
+    /// Non-finite pixels read as the median of their finite 8 neighbours (0 when none). A pattern so bright that a Float32 sum
+    /// overflows (values near 1e38) has no origin: NaN for both coordinates. `minimumMargin` is from 0 to below 10⁶ pixels.
     /// `seed` picks the coarse step (``IteratedWindowSeed``); the default is the block argmax described above.
     case iteratedWindow(passes: Int = 4, minimumMargin: Double = 1.5, binnedCoarse: Bool = true,
                         seed: IteratedWindowSeed = .brightestBlock)
@@ -159,6 +160,8 @@ enum IteratedWindow {
             }
             if !(sumI > 0) { break }
             let nc = sumIX / sumI, nr = sumIY / sumI
+            // Counts near the top of Float32 overflow a sum: no centre can be told, and Int(_:) of the next pass's window would trap.
+            if !sumI.isFinite || !nc.isFinite || !nr.isFinite { return (.nan, .nan) }
             let settled = abs(nc - cc) < 1e-4 && abs(nr - cr) < 1e-4
             cc = nc; cr = nr
             if settled { break }
@@ -171,7 +174,7 @@ extension OriginMeasurement {
     /// The origin of every scan position by a named `estimator`, as an `OriginMap` (row and column in detector pixels, each
     /// map's `path` the one that computed it). `radius` is the probe radius in pixels (for example `ProbeSize`'s).
     ///
-    /// `.py4DSTEM` runs the measurement of `measure(of:radius:radiusScale:tiling:)` (CPU only; `.metal` throws
+    /// `.py4DSTEM` runs the measurement of `measure(of:radius:radiusScale:tiling:progress:isCancelled:)` (CPU only; `.metal` throws
     /// `unsupportedOnMetal`). `.iteratedWindow` runs the Float32 algorithm on the CPU or, with `path: .metal`, in the
     /// `cubo_measure_origin` kernel, one thread per position; the two agree within relative 1e-5 (their arithmetic is
     /// identical operation by operation; the Float32 results are widened to Double). The tiles are walked in scan order and
@@ -194,8 +197,7 @@ extension OriginMeasurement {
         switch estimator {
         case .py4DSTEM:
             guard path == .cpu else { throw CuboVirtualError.unsupportedOnMetal("The py4DSTEM origin estimator") }
-            let (map, _) = try await measure(of: source, radius: radius, radiusScale: radiusScale, tiling: tiling)
-            progress?(1)
+            let (map, _) = try await measure(of: source, radius: radius, radiusScale: radiusScale, tiling: tiling, progress: progress)
             return map
         case .iteratedWindow(let passes, let minimumMargin, let binnedCoarse, let seed):
             guard passes >= 0, passes <= 1000 else { throw CuboVirtualError.invalidInput("the pass count must be from 0 to 1000 (got \(passes))") }
@@ -203,8 +205,8 @@ extension OriginMeasurement {
             if diskSeed, path == .metal {
                 throw CuboVirtualError.unsupportedOnMetal("The brightest-disk seed of the iterated-window origin")
             }
-            guard minimumMargin >= 0, minimumMargin.isFinite else {
-                throw CuboVirtualError.invalidInput("the minimum margin must be finite and not negative (got \(minimumMargin))")
+            guard minimumMargin >= 0, minimumMargin < 1e6 else {   // as the radius: beyond any detector, and Float32 would overflow
+                throw CuboVirtualError.invalidInput("the minimum margin must be from 0 to below 10⁶ pixels (got \(minimumMargin))")
             }
             let shape = source.shape
             let qy = shape.detectorRows, qx = shape.detectorColumns, n = shape.detectorCount
@@ -234,7 +236,7 @@ extension OriginMeasurement {
                 for k in found.indices { rows[first + k] = Double(found[k].0); cols[first + k] = Double(found[k].1) }
                 progress?(Double(range.upperBound) / Double(shape.scanRows))
             }
-            let img = { (v: [Double]) in ScanImage(scanRows: shape.scanRows, scanColumns: shape.scanColumns, values: v, path: path) }
+            let img = { (v: [Double]) in ScanImage(uncheckedRows: shape.scanRows, columns: shape.scanColumns, values: v, path: path) }
             return try OriginMap(row: img(rows), column: img(cols))
         }
     }
@@ -244,7 +246,7 @@ extension OriginMeasurement {
     static func sensitivitySampleIndices(total: Int, limit: Int, patternBytes: Int, budgetBytes: Int) -> [Int] {
         guard total > 0, limit > 0 else { return [] }
         let byBytes = patternBytes > 0 ? max(1, budgetBytes / patternBytes) : limit
-        let bound = Swift.min(limit, byBytes)
+        let bound = Swift.min(limit, byBytes, total)
         let step = (total + bound - 1) / bound
         return Array(stride(from: 0, to: total, by: step))
     }

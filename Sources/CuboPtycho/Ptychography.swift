@@ -151,7 +151,8 @@ public enum PtychographyProbe {
               higherOrder.allSatisfy(\.isValid) else {
             throw PtychographyError.invalidInput
         }
-        var re = [Double](repeating: 0, count: rows * columns), im = re
+        let count = try checkedMapCount("The probe", rows: rows, columns: columns, elementBytes: 4 * MemoryLayout<Double>.stride)
+        var re = [Double](repeating: 0, count: count), im = re
         for r in 0..<rows { for c in 0..<columns {
             let qr = frequency(r, rows) / rowSampling, qc = frequency(c, columns) / columnSampling
             let alpha = hypot(qr,qc) * wavelength, angle = atan2(qc,qr)
@@ -373,7 +374,8 @@ public enum SingleslicePtychography {
                 currentPositions = try positionUpdate(
                     before: objectBefore, after: (or, oi), objectRows: object.rows, objectColumns: object.columns,
                     probeSpectrum: (psr, psi), rows: probe.rows, columns: probe.columns, fft: fft, amplitudes: amplitudes,
-                    positions: currentPositions, initial: positions, stepSize: correction.stepSize, limits: limits)
+                    positions: currentPositions, initial: positions, stepSize: correction.stepSize, limits: limits,
+                    isCancelled: isCancelled)
             }
             if constrainObjectAmplitude || purePhaseObject { for j in or.indices {
                 let amplitude = (or[j]*or[j]+oi[j]*oi[j]).squareRoot()
@@ -411,11 +413,12 @@ public enum SingleslicePtychography {
 private func positionUpdate(before: ([Double], [Double]), after: ([Double], [Double]), objectRows: Int, objectColumns: Int,
                             probeSpectrum: ([Double], [Double]), rows: Int, columns: Int, fft: FFT2D, amplitudes: [Double],
                             positions: [PtychographyPosition], initial: [PtychographyPosition], stepSize: Double,
-                            limits: (update: Double, total: Double)) throws -> [PtychographyPosition] {
+                            limits: (update: Double, total: Double), isCancelled: (() -> Bool)?) throws -> [PtychographyPosition] {
     let n = rows * columns
     func wrapped(_ v: Int, _ n: Int) -> Int { let m = v % n; return m < 0 ? m+n : m }
     var out = positions
     for pattern in positions.indices {
+        if pattern & 3 == 0 { try checkCancelled(isCancelled) }
         let position = positions[pattern]
         let rr = Int(position.row.rounded(.toNearestOrEven)), cc = Int(position.column.rounded(.toNearestOrEven))
         let dr = position.row - Double(rr), dc = position.column - Double(cc)

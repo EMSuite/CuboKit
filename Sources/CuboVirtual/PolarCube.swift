@@ -134,8 +134,10 @@ public struct PolarCube: Sendable {
         guard sampling.maskThreshold > 0 else {
             throw CuboVirtualError.invalidInput("the mask threshold must be positive, not \(sampling.maskThreshold)")
         }
-        if let m = detectorMask, m.count != detectorRows * detectorColumns {
-            throw CuboVirtualError.maskLengthMismatch(expected: detectorRows * detectorColumns, received: m.count)
+        let count = try checkedMapCount("A polar cube's detector", rows: detectorRows, columns: detectorColumns,
+                                        elementBytes: MemoryLayout<Double>.stride)
+        if let m = detectorMask, m.count != count {
+            throw CuboVirtualError.maskLengthMismatch(expected: count, received: m.count)
         }
         let qmax = sampling.maximumRadius ?? Double(min(detectorRows, detectorColumns)) / 2.0.squareRoot()
         guard qmax.isFinite else { throw CuboVirtualError.invalidInput("the maximum radius must be finite") }
@@ -328,6 +330,13 @@ public struct PolarCube: Sendable {
     public func transform(source: some CubeSource, calibration: Calibration, tiling: ScanTiling = .automatic,
                           isCancelled: (@Sendable () -> Bool)? = nil,
                           progress: (@Sendable (Double) -> Void)? = nil) async throws -> PolarCubeData {
+        try await withInterruption(isCancelled) {
+            try await transformed(source, calibration: calibration, tiling: tiling, progress: progress)
+        }
+    }
+
+    private func transformed(_ source: some CubeSource, calibration: Calibration, tiling: ScanTiling,
+                             progress: (@Sendable (Double) -> Void)?) async throws -> PolarCubeData {
         let shape = source.shape
         try requireDetector(of: shape)
         let size = annularCount * radialCount
@@ -352,8 +361,7 @@ public struct PolarCube: Sendable {
         var valid = [Bool](); valid.reserveCapacity(shape.scanCount * size)
         let dc = shape.detectorCount
         for range in try tiling.ranges(for: shape) {
-            if isCancelled?() == true { throw CancellationError() }
-            try Task.checkCancellation()
+            try checkInterrupted()
             let tile = try await source.readScanTile(rows: range)
             let first = range.lowerBound
             let places: [(origin: (row: Double, column: Double), ellipse: (a: Double, b: Double, theta: Double)?)] = shared != nil ? [] :

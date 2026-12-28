@@ -29,9 +29,9 @@ struct Fixture {
         let rows = s["rows"] as! Int, columns = s["columns"] as! Int
         let all = array(s["patterns"] as! String), n = rows * columns
         let patterns = (0..<(all.count / n)).map {
-            DetectorImage(detectorRows: rows, detectorColumns: columns, values: Array(all[($0 * n)..<(($0 + 1) * n)]), path: .cpu)
+            try! DetectorImage(detectorRows: rows, detectorColumns: columns, values: Array(all[($0 * n)..<(($0 + 1) * n)]), path: .cpu)
         }
-        return (rows, columns, DetectorImage(detectorRows: rows, detectorColumns: columns, values: array(s["kernel"] as! String), path: .cpu), patterns)
+        return (rows, columns, try! DetectorImage(detectorRows: rows, detectorColumns: columns, values: array(s["kernel"] as! String), path: .cpu), patterns)
     }
     var cases: [[String: Any]] { meta["cases"] as! [[String: Any]] }
 }
@@ -159,7 +159,7 @@ func gaps(_ a: [BraggPeak], _ b: [BraggPeak]) -> (position: Double, intensity: D
         var seenHint = false, seenNone = false
         for h in fixture.meta["hints"] as! [[String: Any]] {
             let name = h["name"] as! String
-            let image = DetectorImage(detectorRows: 64, detectorColumns: 64, values: fixture.array(h["pattern"] as! String), path: .cpu)
+            let image = try DetectorImage(detectorRows: 64, detectorColumns: 64, values: fixture.array(h["pattern"] as! String), path: .cpu)
             let expected = h["expected"] as! [Double]
             let actual = ProbeRingHint.outerEdge(of: image)
             if expected.isEmpty {
@@ -186,7 +186,7 @@ func gaps(_ a: [BraggPeak], _ b: [BraggPeak]) -> (position: Double, intensity: D
         let gap = zip(c.real, s.patterns[0].values).map { abs($0 - max($1, 0)) }.max()!
         #expect(gap < 1e-9, "delta-kernel correlation gap \(gap)")
         // Phase correlation of an all-zero pattern: py4DSTEM's 0**0 = 1 in every bin.
-        let zero = DetectorImage(detectorRows: 64, detectorColumns: 64, values: [Double](repeating: 0, count: 64 * 64), path: .cpu)
+        let zero = try DetectorImage(detectorRows: 64, detectorColumns: 64, values: [Double](repeating: 0, count: 64 * 64), path: .cpu)
         var power0 = BraggDiskOptions(); power0.correlationPower = 0
         let p = try detector.correlate(zero, options: power0)
         #expect(p.fourierRe.allSatisfy { $0 == 1 } && p.fourierIm.allSatisfy { $0 == 0 })
@@ -219,11 +219,11 @@ func gaps(_ a: [BraggPeak], _ b: [BraggPeak]) -> (position: Double, intensity: D
         let all = try await BraggDisks.detectAll(in: cube, kernel: s.kernel, options: o, tiling: .rows(2))
         #expect(all.scanRows == 3 && all.scanColumns == 1)
         for (k, pattern) in s.patterns.enumerated() {
-            let widened = DetectorImage(detectorRows: 64, detectorColumns: 64, values: pattern.values.map { Double(Float($0)) }, path: .cpu)
+            let widened = try DetectorImage(detectorRows: 64, detectorColumns: 64, values: pattern.values.map { Double(Float($0)) }, path: .cpu)
             #expect(all[k, 0] == (try BraggDisks.detect(widened, kernel: s.kernel, options: o)))
         }
         #expect(all.peaks.map(\.count).reduce(0, +) > 10)
-        let wrong = DetectorImage(detectorRows: 40, detectorColumns: 56, values: fixture.scene("S2").kernel.values, path: .cpu)
+        let wrong = try DetectorImage(detectorRows: 40, detectorColumns: 56, values: fixture.scene("S2").kernel.values, path: .cpu)
         await #expect(throws: CuboBraggError.self) { _ = try await BraggDisks.detectAll(in: cube, kernel: wrong) }
     }
 }

@@ -55,6 +55,7 @@ public actor ResidentCube: StoredCubeSource {
     /// the device first. A Mac without Metal therefore always gets `noMetalDevice` here, even for a cube above the cap, where
     /// `availability` would answer `exceedsMemoryCap`.
     public init(loading source: some CubeSource, tiling: ScanTiling = .automatic) async throws {
+        try await VirtualDiffraction.prepareMetal()   // off the caller's thread
         let metal = try MetalReducers.context()
         let shape = source.shape
         let stored = source as? any StoredCubeSource
@@ -127,9 +128,9 @@ public actor ResidentCube: StoredCubeSource {
         let physical = Int(clamping: physicalMemory)
         let cap = Int(Double(physical) * memoryCapFraction)
         guard bytes <= cap else { return .unavailable(.exceedsMemoryCap(bytes: bytes, cap: cap, physicalMemory: physical)) }
-        guard case .success(let metal) = MetalContext.shared else { return .unavailable(.noMetalDevice) }
-        guard bytes <= metal.device.maxBufferLength else {
-            return .unavailable(.exceedsMetalBufferLimit(bytes: bytes, limit: metal.device.maxBufferLength))
+        guard let device = MetalContext.systemDevice else { return .unavailable(.noMetalDevice) }
+        guard bytes <= device.maxBufferLength else {
+            return .unavailable(.exceedsMetalBufferLimit(bytes: bytes, limit: device.maxBufferLength))
         }
         return .available
     }
