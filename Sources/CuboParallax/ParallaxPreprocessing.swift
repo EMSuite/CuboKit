@@ -9,8 +9,8 @@ public enum ParallaxError: Error, Sendable, Equatable {
     case degenerateData
     /// Inputs or arithmetic results contain NaN or infinity.
     case nonfiniteValues
-    /// The padded stacks of a preprocessing would need `bytes`, above `limit` (the caller's `maximumStackBytes`, else the
-    /// physical memory).
+    /// The padded stacks, the aligned images and their masks, or all of them would need `bytes`, above `limit` (the caller's
+    /// `memoryLimit` or `maximumStackBytes`, else the physical memory).
     case stackTooLarge(bytes: Int, limit: Int)
 }
 

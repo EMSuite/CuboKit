@@ -96,7 +96,7 @@ public enum ParallaxSubpixel: Sendable {
     /// (1 where the density is at most 1e-3). Optionally divides the spectrum by the pixel-sinc.
     ///
     /// An upsampled image that needs more than `memoryLimit` bytes (32 a point; half the physical memory by default) throws
-    /// `MemoryCapExceeded`; `lowpass` needs up to 16 a point on top. A Lanczos order above 1024 and a
+    /// `MemoryCapExceeded`; `lowpass` needs up to 24 a point on top. A Lanczos order above 1024 and a
     /// shift or offset that is not finite or lands beyond 1e12 upsampled pixels throw `ParallaxError.invalidInput`.
     public static func kernelDensity(images: [[Double]], rows: Int, columns: Int, shifts: [ParallaxShift],
         factor: Double, sigmaPixels: Double = 0.125, lanczosOrder: Int? = nil, lowpass: Bool = false,
@@ -213,7 +213,7 @@ public enum ParallaxSubpixel: Sendable {
     /// `options.variant` selects py4DSTEM's loop (the default) or the source application's.
     /// `isCancelled` is polled before every deposition and iteration and throws `CancellationError` when it returns
     /// true; `progress` receives `(completed, total)` after each iteration. `memoryLimit` is that of
-    /// `kernelDensity`, for each upsampled image.
+    /// `kernelDensity`, for each upsampled image; from the second on the one before is still held, 8 bytes a point on top.
     public static func correctPositions(images: [[Double]], rows: Int, columns: Int, shifts: [ParallaxShift],
         window: [Double], scanSampling: ParallaxShift, factor: Double, sigmaPixels: Double = 0.125,
         lanczosOrder: Int? = nil, lowpass: Bool = false, options: ParallaxPositionCorrectionOptions,
