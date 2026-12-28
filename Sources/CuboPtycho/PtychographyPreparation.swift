@@ -216,6 +216,8 @@ public enum PtychographyPreparation {
               [padding.startRow, padding.startColumn, padding.extentRow, padding.extentColumn].allSatisfy(\.isFinite)
         else { throw PtychographyError.invalidInput }
         let count = scanRows * scanColumns
+        try MemoryCapExceeded.check("The scan positions", count: count, elementBytes: 2 * MemoryLayout<PtychographyPosition>.stride,
+                                    cap: MemoryCapExceeded.defaultCap())
         var p0 = [Double](repeating: 0, count: count), p1 = p0
         for r in 0..<scanRows { for c in 0..<scanColumns {
             p0[r*scanColumns+c] = Double(r) * geometry.scanSamplingRow

@@ -267,7 +267,7 @@ final class MetalContext: @unchecked Sendable {
             }
             if (!(sumI > 0.0f)) { break; }
             const float nc = sumIX / sumI, nr = sumIY / sumI;
-            if (cubo_non_finite(nc) || cubo_non_finite(nr)) { cr = NAN; cc = NAN; break; }   // a sum overflowed: no origin
+            if (cubo_non_finite(sumI) || cubo_non_finite(nc) || cubo_non_finite(nr)) { cr = NAN; cc = NAN; break; }   // a sum overflowed: no origin
             const bool settled = fabs(nc - cc) < 1e-4f && fabs(nr - cr) < 1e-4f;
             cc = nc; cr = nr;
             if (settled) { break; }

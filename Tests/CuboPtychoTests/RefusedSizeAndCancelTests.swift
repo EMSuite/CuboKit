@@ -21,6 +21,14 @@ private final class Log: @unchecked Sendable {
     private let n = 8, side = 14
     private let positions = (0..<5).map { PtychographyPosition(row: 5 + 0.6 * Double($0), column: 7 - 0.4 * Double($0)) }
 
+    @Test func scanPositionsMemory() {
+        #expect(throws: MemoryCapExceeded.self) {
+            _ = try PtychographyPreparation.scanPositions(scanRows: 1 << 30, scanColumns: 1 << 30,
+                                                          geometry: .init(scanSamplingRow: 1, scanSamplingColumn: 1, rotation: 0, transpose: false),
+                                                          objectSamplingRow: 1, objectSamplingColumn: 1, padding: padding)
+        }
+    }
+
     @Test func objectShapeExtent() {
         let vast = PtychographyPadding(startRow: 0, startColumn: 0, extentRow: 1e300, extentColumn: 0)
         #expect(throws: PtychographyError.self) {

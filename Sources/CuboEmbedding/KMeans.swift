@@ -31,7 +31,7 @@ public enum KMeans {
     public static func fit(_ data: [Double], rows n: Int, columns d: Int, initialCentroids: [Double],
                            maxIterations: Int = 300, tolerance: Double = 1e-4,
                            isCancelled: () -> Bool = { false }) throws -> KMeansResult {
-        guard n > 0, d > 0, data.count == n * d else {
+        guard n > 0, d > 0, fills(data.count, rows: n, columns: d) else {
             throw EmbeddingError.invalidShape("data.count \(data.count) is not rows \(n) × columns \(d)")
         }
         guard !initialCentroids.isEmpty, initialCentroids.count % d == 0 else {
@@ -141,7 +141,7 @@ public enum KMeans {
     public static func fitSeeded(_ data: [Double], rows n: Int, columns d: Int, groups: Int, seed: UInt64,
                                  maxIterations: Int = 50,
                                  isCancelled: () -> Bool = { false }) throws -> KMeansResult {
-        guard n > 0, d > 0, data.count == n * d else {
+        guard n > 0, d > 0, fills(data.count, rows: n, columns: d) else {
             throw EmbeddingError.invalidShape("data.count \(data.count) is not rows \(n) × columns \(d)")
         }
         let x = data.map { Float($0) }

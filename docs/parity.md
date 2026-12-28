@@ -503,10 +503,10 @@ parked for later. Speed against py4DSTEM is in `docs/benchmarks.md`.
   `ParallaxFourierShifter.shiftedSingle` and single-slice ptychography `.single`, which take every size. The hot-pixel mean
   stays Float32 on purpose (`HotPixelFilter`).
 - **Sizes and numbers that cannot be used are refused.** A map that does not match its extents, a product of extents past `Int`, a
-  result larger than half of the physical memory, or a coordinate past what `Int` holds throws a typed error where the kit used
-  to stop the program. NumPy raises in the same places. No result of a call that worked before changes, with one exception:
-- **Iterated-window origin:** a window whose Float32 sums overflow gives `NaN` for that position, on both paths, where the CPU
-  path used to stop the program. Not reachable with detector counts.
+  map or stack larger than half of the physical memory (a cube edit: larger than all of it), or a coordinate past what `Int`
+  holds throws a typed error where the kit used to stop the program.
+- **Iterated-window origin:** a window whose Float32 sums overflow gives `NaN` for that position, on both paths; it used to stop
+  the program or read as an origin of 0. Not reachable with detector counts. `minimumMargin` must be below 10⁶ pixels.
 - **`Calibration` follows py4DSTEM:** binning, thinning, padding and resampling change the pixel sizes but not the origin (in
   detector pixels), so an origin measured before `bin_Q(2)` is wrong afterwards. A caller that stores the origin rescales it.
 - **`ResidentCube`** holds the stored element type of a `StoredCubeSource` (types of at most four bytes; a non-Float32 cube is converted per tile into one staging buffer for Metal, bit-identical to the Float32 path) and is capped at half of the physical memory and needs the cube in one Metal buffer

@@ -29,7 +29,7 @@ public enum BraggMaxima {
     public static func findWithFunnel(in ar: [Double], rows: Int, columns: Int, options o: BraggDiskOptions,
                                       fourier: (re: [Double], im: [Double])? = nil) throws -> (peaks: [BraggPeak], funnel: BraggFunnel) {
         try validate(o)
-        guard rows > 0, columns > 0, ar.count == rows * columns else {
+        guard rows > 0, columns > 0, fills(ar.count, rows: rows, columns: columns) else {
             throw CuboBraggError.shapeMismatch("\(ar.count) values for \(rows) × \(columns)")
         }
         let smooth = o.correlationSigma > 0

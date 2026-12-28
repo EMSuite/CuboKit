@@ -18,9 +18,12 @@ public struct PCACovarianceAccumulator: Sendable, Equatable {
     /// Centred scatter Σ (x − mean)(x − mean)ᵀ, `columns × columns` row-major; only the upper triangle is kept.
     var scatter: [Double]
 
-    /// An empty accumulator for rows of `columns` features.
+    /// An empty accumulator for rows of `columns` features; `invalidShape` when their covariance would not fit in memory.
     public init(columns: Int) throws {
         guard columns > 0 else { throw EmbeddingError.invalidShape("columns must be positive") }
+        guard isAllocatable(rows: columns, columns: columns) else {
+            throw EmbeddingError.invalidShape("a covariance of \(columns) × \(columns) does not fit in memory")
+        }
         self.columns = columns
         mean = [Double](repeating: 0, count: columns)
         scatter = [Double](repeating: 0, count: columns * columns)
@@ -29,7 +32,7 @@ public struct PCACovarianceAccumulator: Sendable, Equatable {
     /// Adds `rows` rows (`rows × columns`, row-major). An empty block is accepted and changes nothing.
     public mutating func add(_ block: [Double], rows: Int) throws {
         let d = columns
-        guard rows >= 0, block.count == rows * d else {
+        guard rows >= 0, fills(block.count, rows: rows, columns: d) else {
             throw EmbeddingError.invalidShape("block.count \(block.count) is not rows \(rows) × columns \(d)")
         }
         guard block.allSatisfy(\.isFinite) else { throw EmbeddingError.nonFinite }
@@ -59,7 +62,7 @@ public struct PCACovarianceAccumulator: Sendable, Equatable {
     /// Adds `rows` Float32 rows (`rows × columns`, row-major), converted to Double in chunks of 1024 rows.
     public mutating func add(_ block: [Float], rows: Int) throws {
         let d = columns
-        guard rows >= 0, block.count == rows * d else {
+        guard rows >= 0, fills(block.count, rows: rows, columns: d) else {
             throw EmbeddingError.invalidShape("block.count \(block.count) is not rows \(rows) × columns \(d)")
         }
         var start = 0
@@ -182,7 +185,7 @@ public struct PCASignResolver: Sendable, Equatable {
     /// Scores `rows` rows (`rows × columns`) whose first row has global index `firstRow`.
     public mutating func add(_ block: [Double], rows: Int, firstRow: Int) throws {
         let d = result.columns, k = result.componentCount
-        guard rows >= 0, firstRow >= 0, block.count == rows * d else {
+        guard rows >= 0, firstRow >= 0, fills(block.count, rows: rows, columns: d) else {
             throw EmbeddingError.invalidShape("block.count \(block.count) is not rows \(rows) × columns \(d)")
         }
         guard block.allSatisfy(\.isFinite) else { throw EmbeddingError.nonFinite }
@@ -208,7 +211,7 @@ public struct PCASignResolver: Sendable, Equatable {
     /// Float32 rows, converted to Double in chunks of 1024 rows.
     public mutating func add(_ block: [Float], rows: Int, firstRow: Int) throws {
         let d = result.columns
-        guard rows >= 0, block.count == rows * d else {
+        guard rows >= 0, fills(block.count, rows: rows, columns: d) else {
             throw EmbeddingError.invalidShape("block.count \(block.count) is not rows \(rows) × columns \(d)")
         }
         var start = 0

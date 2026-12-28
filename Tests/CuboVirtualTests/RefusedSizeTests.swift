@@ -62,6 +62,22 @@ import Testing
         }
     }
 
+    /// Two pixels whose sum overflows while each weighted sum stays finite: 3e38 / inf read as an origin of 0.
+    @Test(arguments: [true, false]) func iteratedWindowTotalThatOverflows(binned: Bool) async throws {
+        func source(_ value: Float) throws -> MemoryCube {
+            var values = [Float](repeating: 0, count: 64)
+            values[1] = value; values[8] = value
+            return try MemoryCube(shape: CubeShape(scanRows: 1, scanColumns: 1, detectorRows: 8, detectorColumns: 8), values: values)
+        }
+        for path in VirtualDiffraction.metalIsAvailable ? [ComputePath.cpu, .metal] : [.cpu] {
+            let estimator = OriginEstimator.iteratedWindow(binnedCoarse: binned)
+            let bright = try await OriginMeasurement.measure(of: source(3e38), radius: 2, estimator: estimator, path: path)
+            #expect(bright.row.values[0].isNaN && bright.column.values[0].isNaN, "\(path)")
+            let dim = try await OriginMeasurement.measure(of: source(3e28), radius: 2, estimator: estimator, path: path)
+            #expect(dim.row.values == [0.5] && dim.column.values == [0.5], "\(path)")
+        }
+    }
+
     @Test func iteratedWindowMargin() async throws {
         let c = try cube()
         await #expect(throws: CuboVirtualError.self) {
