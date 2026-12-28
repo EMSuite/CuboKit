@@ -6,8 +6,8 @@ import Foundation
 /// ``PtychographyPreparation/amplitudeStream(from:origins:shift:tiling:memoryLimit:progress:isCancelled:)``.
 ///
 /// A streamed reconstruction reads the cube once per iteration, so its time follows the file. Its memory follows the tile and not the
-/// whole scan: a tile of the cube and one of amplitudes, both Float32 and at least one scan row whatever the byte limit, the engine's
-/// batches (at most 256 MB) and the object. A held stream lets go of the cube; a streamed one keeps its source, which must give the
+/// whole scan: a tile of the cube and one of amplitudes, both Float32 and at least one scan row whatever the byte limit, two
+/// batches of at most 256 MB each (the engine's and the one that makes the amplitudes) and the object. A held stream lets go of the cube; a streamed one keeps its source, which must give the
 /// same values in every pass, because the mean intensities are those of the first. A read that fails ends the reconstruction with
 /// its error. The values are those of ``PtychographyAmplitudes`` rounded to Float32.
 public struct PtychographyAmplitudeStream: Sendable {
