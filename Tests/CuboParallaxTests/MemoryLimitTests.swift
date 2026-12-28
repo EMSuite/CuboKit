@@ -41,12 +41,11 @@ import Testing
         }
     }
 
-    /// The end-to-end call hands its limit to the stacks and to the upsampled image, with and without position correction.
+    /// The end-to-end call counts every stack it holds, and the upsampled image beside them, with and without position correction.
     @Test func endToEnd() throws {
         let (setup, e, k) = try DefaultUnchangedTests.endToEndSetup()
         for corrected in [true, false] {
             var options = setup
-            options.subpixel?.factor = 4   // an image larger than the stacks
             if !corrected { options.subpixel?.positionCorrection = nil }
             func run(_ limit: Int?) throws -> ParallaxProcessingResult {
                 try ParallaxReconstruction.process(e.cube, shape: CubeShape(e.scan + e.detector),
@@ -55,12 +54,32 @@ import Testing
             }
             let free = try run(nil), image = try #require(free.subpixel)
             let p = free.preprocessing
-            let stacks = (options.retention == .unwindowed ? 2 : 1) * p.rows * p.columns * p.detectorIndices.count * 8, upsampled = 32 * image.rows * image.columns
-            let enough = try run(max(stacks, upsampled))
-            #expect(enough.subpixel?.image == image.image)
+            let one = p.rows * p.columns * p.detectorIndices.count * 8, upsampled = 32 * image.rows * image.columns
+            let stacks = (options.retention == .unwindowed ? 4 : 3) * one
+            #expect(try run(stacks + upsampled).subpixel?.image == image.image)
+            #expect(throws: MemoryCapExceeded.self) { try run(stacks + upsampled - 1) }
+            for limit in [stacks - 1, one, one - 1, 0, .min] { #expect(throws: ParallaxError.self) { try run(limit) } }
             #expect(throws: ParallaxError.stackTooLarge(bytes: stacks, limit: stacks - 1)) { try run(stacks - 1) }
-            #expect(upsampled > stacks)
-            #expect(throws: MemoryCapExceeded.self) { try run(upsampled - 1) }
+            #expect(throws: Never.self) { try ParallaxReconstruction.reconstruct(p, options: options.reconstruction, memoryLimit: 2 * one) }
+            #expect(throws: ParallaxError.stackTooLarge(bytes: 2 * one, limit: 2 * one - 1)) {
+                try ParallaxReconstruction.reconstruct(p, options: options.reconstruction, memoryLimit: 2 * one - 1)
+            }
+        }
+    }
+
+    /// Without a limit an upsampled image keeps to what a Mac always gave it: half of the memory.
+    @Test func theDefaultIsHalfOfTheMemory() {
+        let half = Int(clamping: ProcessInfo.processInfo.physicalMemory / 2)
+        let density = #expect(throws: MemoryCapExceeded.self) { try ParallaxSubpixel.kernelDensity(images: images, rows: 8, columns: 8, shifts: none, factor: 0x1p22) }
+        #expect(density?.cap == half)
+        for variant in [ParallaxPositionCorrectionVariant.py4DSTEM, .application] {
+            var o = ParallaxPositionCorrectionOptions(iterations: 1)
+            o.variant = variant
+            let corrected = #expect(throws: MemoryCapExceeded.self) {
+                try ParallaxSubpixel.correctPositions(images: images, rows: 8, columns: 8, shifts: none, window: [Double](repeating: 1, count: 64),
+                                                      scanSampling: .init(row: 1, column: 1), factor: 0x1p22, options: o)
+            }
+            #expect(corrected?.cap == half)
         }
     }
 }

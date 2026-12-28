@@ -51,7 +51,7 @@ public struct ParallaxPreprocessingResult: Sendable {
     /// The edge window placed in the padded frame (zero in the padding), `rows * columns` values.
     ///
     /// This is py4DSTEM's `_window_pad`, the initial real-space mask of every image, and the
-    /// window that ``ParallaxSubpixel/correctPositions(images:rows:columns:shifts:window:scanSampling:factor:sigmaPixels:lanczosOrder:lowpass:options:)``
+    /// window that ``ParallaxSubpixel/correctPositions(images:rows:columns:shifts:window:scanSampling:factor:sigmaPixels:lanczosOrder:lowpass:options:memoryLimit:isCancelled:progress:)``
     /// expects.
     public let paddedWindow: [Double]
 }

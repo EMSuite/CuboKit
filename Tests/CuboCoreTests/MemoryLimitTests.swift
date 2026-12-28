@@ -64,4 +64,13 @@ import Testing
     @Test func theDefaultIsTheWholeMemory() {
         #expect(CubeEditing.defaultMemoryLimit == Int(clamping: ProcessInfo.processInfo.physicalMemory))
     }
+
+    /// The hot-pixel filter makes a second cube in Float32, whatever type the first is held in.
+    @Test func hotPixelFilter() throws {
+        let shape = try CubeShape(scanRows: 2, scanColumns: 1, detectorRows: 4, detectorColumns: 4)
+        let cube = try MemoryCube(shape: shape, values: (0..<32).map { Float($0 % 5) })
+        let free = try HotPixelFilter.filter(cube, threshold: 1)
+        #expect(try HotPixelFilter.filter(cube, threshold: 1, memoryLimit: 128).cube.values == free.cube.values)
+        #expect(throws: MemoryCapExceeded(what: "The filtered cube", bytes: 128, cap: 127)) { try HotPixelFilter.filter(cube, threshold: 1, memoryLimit: 127) }
+    }
 }

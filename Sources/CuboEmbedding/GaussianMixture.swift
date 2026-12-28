@@ -106,7 +106,7 @@ public enum GaussianMixture {
         case .diag, .spherical: isAllocatable(rows: k, columns: d, limit: memoryLimit)
         }
         guard covariances, isAllocatable(rows: n, columns: k, limit: memoryLimit) else {
-            throw FeaturizationError.invalidInput("\(k) components for \(n) rows × \(d) columns do not fit in memory")
+            throw FeaturizationError.invalidInput("\(k) components for \(n) rows × \(d) columns do not fit in the \(gigabytes(memoryLimit)) each matrix may take")
         }
         guard regCovar >= 0, tolerance >= 0, maxIterations >= 1 else {
             throw FeaturizationError.invalidInput("regCovar and tolerance must not be negative and maxIterations at least 1")

@@ -10,7 +10,7 @@ import CuboCore
 import Foundation
 import Metal
 
-/// Thrown by ``ResidentCube/init(loading:tiling:)`` for a cube that cannot be held resident (but a machine without a Metal device
+/// Thrown by ``ResidentCube/init(loading:tiling:memoryLimit:)`` for a cube that cannot be held resident (but a machine without a Metal device
 /// throws `CuboVirtualError.noMetalDevice`, as before).
 public enum ResidentCubeError: Error, Equatable, Sendable, LocalizedError {
     case unavailable(ResidentCube.UnavailableReason)
@@ -118,7 +118,7 @@ public actor ResidentCube: StoredCubeSource {
                 guard cap == ResidentCube.memoryCap(physicalMemory: UInt64(max(physical, 0))) else {
                     return "The cube is \(gb(bytes)) in memory; a resident cube may use at most \(gb(cap)) here."
                 }
-                return "The cube is \(gb(bytes)) in memory; a resident cube may use at most half of this Mac's memory (\(gb(cap)) of \(gb(physical)))."
+                return "The cube is \(gb(bytes)) in memory; a resident cube may use at most half of this device's memory (\(gb(cap)) of \(gb(physical)))."
             case .exceedsMetalBufferLimit(let bytes, let limit):
                 return "The cube is \(gb(bytes)); the largest single Metal buffer here is \(gb(limit))."
             }
@@ -155,9 +155,11 @@ public actor ResidentCube: StoredCubeSource {
         return .available
     }
 
-    /// Whether ``availability(of:)`` is `.available` (`false` without a Metal device, above the memory cap or the buffer limit).
-    public static func fits(_ shape: CubeShape, elementType: ElementType = .float32) -> Bool {
-        availability(of: shape, elementType: elementType) == .available
+    /// Whether ``availability(of:elementType:memoryLimit:)`` is `.available` (`false` without a Metal device, above the memory
+    /// limit or the buffer limit).
+    public static func fits(_ shape: CubeShape, elementType: ElementType = .float32,
+                            memoryLimit: Int = ResidentCube.defaultMemoryLimit) -> Bool {
+        availability(of: shape, elementType: elementType, memoryLimit: memoryLimit) == .available
     }
 
     /// Bytes held on the GPU side: `elementCount · elementType.byteSize`.

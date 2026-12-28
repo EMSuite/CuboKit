@@ -30,7 +30,8 @@ public enum CubeEditing {
     // MARK: shape
 
     /// `set_scan_shape(rows, columns)`: the same patterns in the same order under a new scan shape. Throws
-    /// `CuboError.invalidShape` unless `rows * columns` equals the scan count.
+    /// `CuboError.invalidShape` unless `rows * columns` equals the scan count. A ``MemoryCube`` is shared, not copied, so
+    /// `memoryLimit` is asked only when another source is loaded.
     public static func setScanShape(of source: some CubeSource, rows: Int, columns: Int,
                                     calibration: Calibration = Calibration(),
                                     memoryLimit: Int = CubeEditing.defaultMemoryLimit) async throws -> EditedCube {
@@ -184,7 +185,7 @@ public enum CubeEditing {
 
     // MARK: detector
 
-    /// How ``padDetector(of:_:calibration:isCancelled:progress:)`` is told its size.
+    /// How ``padDetector(of:_:calibration:memoryLimit:isCancelled:progress:)`` is told its size.
     public enum PadSpecification: Sendable, Equatable {
         /// py4DSTEM `pad_factor`: each side gets `round(extent * (factor - 1) / 2)` pixels (NumPy rounds half to even). A factor
         /// below 1 throws.
@@ -242,7 +243,7 @@ public enum CubeEditing {
         }
     }
 
-    /// How ``resampleDetector(of:_:conserveSums:calibration:isCancelled:progress:)`` is told its size.
+    /// How ``resampleDetector(of:_:conserveSums:calibration:memoryLimit:isCancelled:progress:)`` is told its size.
     public enum ResampleSpecification: Sendable, Equatable {
         /// py4DSTEM `resampling_factor`; the output is `round(extent * factor)` (half to even).
         case factor(rows: Double, columns: Double)
@@ -393,7 +394,7 @@ private extension Float {
 
 // MARK: Fourier resampling (a self-contained addition beside the bilinear `resampleDetector`)
 
-/// How ``CubeEditing/resampleDetectorFourier(of:_:options:calibration:isCancelled:progress:)`` is told its size.
+/// How ``CubeEditing/resampleDetectorFourier(of:_:options:calibration:memoryLimit:isCancelled:progress:)`` is told its size.
 public enum FourierResampleSpecification: Sendable, Equatable {
     /// py4DSTEM `scale` (`resampling_factor` of `resample_data_diffraction(method="fourier")`, a single number for both axes):
     /// the output extent is `int(extent * scale)` (truncated toward zero), and the Q pixel size divides by `scale` itself.
@@ -470,7 +471,7 @@ extension CubeEditing {
     }
 
     /// `fourier_resample(array, output_size=...)` of one two-dimensional array (row-major `rows x columns`) to `outputRows x
-    /// outputColumns`, entirely in Double: the float64 reference of ``resampleDetectorFourier(of:_:options:calibration:isCancelled:progress:)``.
+    /// outputColumns`, entirely in Double: the float64 reference of ``resampleDetectorFourier(of:_:options:calibration:memoryLimit:isCancelled:progress:)``.
     public static func fourierResample(_ values: [Double], rows: Int, columns: Int, outputRows: Int, outputColumns: Int,
                                        options: FourierResampleOptions = FourierResampleOptions()) throws -> [Double] {
         let (expected, overflow) = rows.multipliedReportingOverflow(by: columns)

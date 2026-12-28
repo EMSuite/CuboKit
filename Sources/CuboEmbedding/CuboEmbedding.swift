@@ -31,6 +31,9 @@ func fills(_ count: Int, rows: Int, columns: Int) -> Bool {
     return !overflow && product == count
 }
 
+/// A limit in a refusal: "2.0 GB".
+func gigabytes(_ bytes: Int) -> String { String(format: "%.1f GB", Double(bytes) / 1e9) }
+
 /// Whether `matrices` of `rows × columns` Doubles are worth asking the memory for: their size fits an `Int` and `limit` bytes
 /// (half of the physical memory by default). An allocation beyond the memory ends the program, so a slip in a count is refused before it.
 func isAllocatable(rows: Int, columns: Int, matrices: Int = 1,

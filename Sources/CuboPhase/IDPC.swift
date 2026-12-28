@@ -34,7 +34,7 @@ public enum IDPC {
     /// Sampling sets spatial units; `gradientScale` converts input values to a gradient.
     /// The field must already be rotated/transposed into the scan frame by the caller.
     /// A padded grid that needs more than `memoryLimit` bytes (32 a point; half the physical memory by default) throws
-    /// `MemoryCapExceeded`.
+    /// `MemoryCapExceeded`. The work space of the Fourier transform comes on top, up to another 32 a point.
     public static func integrate(_ field: ScanVectorField, rowSampling: Double = 1,
                                  columnSampling: Double = 1, gradientScale: Double = 1,
                                  regularization: Double = 1e-4,

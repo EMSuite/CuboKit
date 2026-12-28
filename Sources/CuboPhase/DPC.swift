@@ -27,7 +27,8 @@ public enum DPC {
     /// `isCancelled` is asked before every iteration and throws `CancellationError` when it answers true; `progress` receives
     /// `(iterationsRun, maxIterations)` after each one, a backtracked one included (a run that stops at `stoppingCriterion`
     /// ends below `maxIterations`). A padded grid whose maps need more than `memoryLimit`
-    /// bytes (72 a point; half the physical memory by default) throws `MemoryCapExceeded`.
+    /// bytes (72 a point; half the physical memory by default) throws `MemoryCapExceeded`; with the work space of the
+    /// Fourier transform it is up to 88.
     public static func reconstruct(_ field: ScanVectorField, scanSampling: (row: Double, column: Double) = (1, 1),
                                    paddingFactor: Double = 2, maxIterations: Int = 64, stepSize: Double = 0.5,
                                    stoppingCriterion: Double = 1e-6, backtrack: Bool = true,

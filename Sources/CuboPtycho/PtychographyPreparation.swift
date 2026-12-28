@@ -74,7 +74,7 @@ public struct PtychographyAmplitudes: Sendable {
     public var errorNormalization: PtychographyErrorNormalization { .meanIntensity(meanIntensity) }
 }
 
-/// Options of ``PtychographyPreparation/prepare(source:origins:geometry:objectSamplingRow:objectSamplingColumn:wavelength:semiangle:options:progress:isCancelled:)``.
+/// Options of ``PtychographyPreparation/prepare(source:origins:geometry:objectSamplingRow:objectSamplingColumn:wavelength:semiangle:options:memoryLimit:progress:isCancelled:)``.
 public struct PtychographyPreparationOptions: Sendable {
     /// Pattern shift interpolation.
     public var shift: PtychographyShift
@@ -287,11 +287,13 @@ public enum PtychographyPreparation {
     /// Amplitudes, positions, object canvas and probe in one call.
     /// `objectSamplingRow/Column` are Å per object pixel (see ``objectSampling(wavelength:angularSampling:size:)``);
     /// `semiangle` is the probe aperture in milliradians. The geometry is checked before the cube is read. `progress` and
-    /// `isCancelled` are those of the pass over the cube, ``amplitudes(from:origins:shift:tiling:maxBytes:progress:isCancelled:)``.
+    /// `isCancelled` are those of the pass over the cube, ``amplitudes(from:origins:shift:tiling:maxBytes:progress:isCancelled:)``,
+    /// and `memoryLimit` is its `maxBytes`: the most the amplitudes may take, eight bytes per detector pixel and position.
     public static func prepare(source: some CubeSource, origins: PtychographyOrigins, geometry: PtychographyScanGeometry,
                                objectSamplingRow: Double, objectSamplingColumn: Double, wavelength: Double,
                                semiangle: Double,
                                options: PtychographyPreparationOptions = .init(),
+                               memoryLimit: Int = MemoryCapExceeded.defaultCap(),
                                progress: (@Sendable (Double) -> Void)? = nil,
                                isCancelled: (@Sendable () -> Bool)? = nil) async throws -> PreparedPtychography {
         let shape = source.shape
@@ -303,7 +305,7 @@ public enum PtychographyPreparation {
                                    detectorColumns: shape.detectorColumns, padding: padding)
         if options.centerPositionsInField { positions = centerPositions(positions, objectRows: size.rows, objectColumns: size.columns) }
         let a = try await amplitudes(from: source, origins: origins, shift: options.shift, tiling: options.tiling,
-                                     progress: progress, isCancelled: isCancelled)
+                                     maxBytes: memoryLimit, progress: progress, isCancelled: isCancelled)
         let mean = options.useClippedMeanIntensity ? a.clippedMeanIntensity : a.meanIntensity
         let probe = try initialProbe(rows: shape.detectorRows, columns: shape.detectorColumns,
                                      samplingRow: objectSamplingRow, samplingColumn: objectSamplingColumn,

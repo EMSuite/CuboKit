@@ -10,7 +10,7 @@ public enum ParallaxEmptyScheduleBehavior: Sendable {
     case singlePassAtMinimumBin
 }
 
-/// Options of ``ParallaxReconstruction/reconstruct(_:options:isCancelled:progress:)``, named and defaulted as in py4DSTEM's
+/// Options of ``ParallaxReconstruction/reconstruct(_:options:memoryLimit:isCancelled:progress:)``, named and defaulted as in py4DSTEM's
 /// `Parallax.reconstruct`.
 public struct ParallaxReconstructionOptions: Sendable {
     /// Largest alignment bin; `nil` uses the bright-field diameter in detector pixels. Larger values are clipped to it.
@@ -37,7 +37,7 @@ public struct ParallaxReconstructionOptions: Sendable {
     public init() {}
 }
 
-/// Products of ``ParallaxReconstruction/reconstruct(_:options:isCancelled:progress:)``.
+/// Products of ``ParallaxReconstruction/reconstruct(_:options:memoryLimit:isCancelled:progress:)``.
 public struct ParallaxReconstructionResult: Sendable {
     /// Padded image rows.
     public let rows: Int
@@ -105,8 +105,11 @@ public enum ParallaxReconstruction: Sendable {
     ///
     /// `isCancelled` is polled at every group and image step and throws `CancellationError` when it returns true;
     /// `progress` receives `(completed, total)` after each alignment bin (one iteration of the coarse-to-fine schedule).
+    ///
+    /// The aligned images and their masks, two Doubles for each padded pixel of each image beside `input`, may take `memoryLimit`
+    /// bytes; without one nothing is refused. More throws `stackTooLarge`.
     public static func reconstruct(_ input: ParallaxPreprocessingResult,
-        options: ParallaxReconstructionOptions = .init(),
+        options: ParallaxReconstructionOptions = .init(), memoryLimit: Int = .max,
         isCancelled: (() -> Bool)? = nil,
         progress: ((_ completed: Int, _ total: Int) -> Void)? = nil) throws -> ParallaxReconstructionResult {
         let rows = input.rows, columns = input.columns, count = rows * columns
@@ -118,6 +121,8 @@ public enum ParallaxReconstruction: Sendable {
               options.regularizerMatrixSize.rows >= 0, options.regularizerMatrixSize.columns >= 0,
               options.regularizerMatrixSize.rows <= 8, options.regularizerMatrixSize.columns <= 8
         else { throw ParallaxError.invalidInput }
+        let made = 2 * n * count * MemoryLayout<Double>.stride   // `input.stack` holds half of it, so the product fits an `Int`
+        guard made <= memoryLimit else { throw ParallaxError.stackTooLarge(bytes: made, limit: memoryLimit) }
         guard input.stack.allSatisfy({ $0.allSatisfy(\.isFinite) }), input.paddedWindow.allSatisfy(\.isFinite)
         else { throw ParallaxError.nonfiniteValues }
         let bins = try binSchedule(detectorIndices: input.detectorIndices, options: options)
@@ -317,7 +322,7 @@ public struct ParallaxSubpixelOptions: Sendable {
     public init() {}
 }
 
-/// Options of ``ParallaxReconstruction/process(_:shape:reciprocalSampling:scanSampling:energyEV:options:isCancelled:progress:)``.
+/// Options of ``ParallaxReconstruction/process(_:shape:reciprocalSampling:scanSampling:energyEV:options:memoryLimit:isCancelled:progress:)``.
 public struct ParallaxProcessingOptions: Sendable {
     /// Bright-field threshold relative to the mean pattern's maximum.
     public var threshold = 0.8
@@ -357,7 +362,7 @@ public struct ParallaxProcessingResult: Sendable {
 
 extension ParallaxReconstruction {
     /// Runs ``ParallaxPreprocessing/prepare(_:shape:reciprocalSampling:energyEV:threshold:edgeBlend:paddingRows:paddingColumns:detectorMask:retention:memoryLimit:)``,
-    /// ``reconstruct(_:options:isCancelled:progress:)`` and, if requested, the kernel-density upsampling with its position correction,
+    /// ``reconstruct(_:options:memoryLimit:isCancelled:progress:)`` and, if requested, the kernel-density upsampling with its position correction,
     /// chaining the individual public steps unchanged. `reciprocalSampling` is inverse angstroms per detector pixel and
     /// `scanSampling` angstroms per scan pixel; the upsampling limits use the row components as py4DSTEM does.
     /// Aberration fitting and correction and depth sectioning stay separate calls on the returned result.
@@ -365,8 +370,10 @@ extension ParallaxReconstruction {
     /// `isCancelled` is polled throughout and throws `CancellationError` when it returns true. `progress` receives
     /// `(completed, total)` over the alignment bins followed by the position-correction iterations, if requested.
     ///
-    /// `memoryLimit` is the most bytes the padded stacks may take, and again each upsampled image; nil keeps the defaults of
-    /// those two steps (all of the physical memory, and half of it).
+    /// `memoryLimit` is the most bytes the result may take: the padded stacks, the aligned images and their masks throw
+    /// `stackTooLarge` when they need more together, and the upsampled image `MemoryCapExceeded` when it needs more than they leave.
+    /// `values` and the work space of a step come on top. Nil keeps the defaults of the steps: all of the physical memory for the
+    /// padded stacks, half of it for the upsampled image, no limit between them.
     public static func process(_ values: [Double], shape: CubeShape, reciprocalSampling: ParallaxShift,
         scanSampling: ParallaxShift, energyEV: Double,
         options: ParallaxProcessingOptions = .init(), memoryLimit: Int? = nil,
@@ -374,11 +381,15 @@ extension ParallaxReconstruction {
         progress: ((_ completed: Int, _ total: Int) -> Void)? = nil) throws -> ParallaxProcessingResult {
         try parallaxCheckCancelled(isCancelled)
         let stackLimit = memoryLimit ?? Int(clamping: ProcessInfo.processInfo.physicalMemory)
-        let imageLimit = memoryLimit ?? MemoryCapExceeded.defaultCap()
         let preprocessing = try ParallaxPreprocessing.prepare(values, shape: shape, reciprocalSampling: reciprocalSampling,
             energyEV: energyEV, threshold: options.threshold, edgeBlend: options.edgeBlend,
             paddingRows: options.paddingRows, paddingColumns: options.paddingColumns,
             detectorMask: options.detectorMask, retention: options.retention, memoryLimit: stackLimit)
+        // The stacks are all in the result, so they stay beside the upsampled image.
+        let stacks = (options.retention == .unwindowed ? 4 : 3) * preprocessing.stack.count
+            * preprocessing.rows * preprocessing.columns * MemoryLayout<Double>.stride
+        if let memoryLimit, stacks > memoryLimit { throw ParallaxError.stackTooLarge(bytes: stacks, limit: memoryLimit) }
+        let imageLimit = memoryLimit.map { $0 - stacks } ?? MemoryCapExceeded.defaultCap()
         let binCount = try binSchedule(detectorIndices: preprocessing.detectorIndices, options: options.reconstruction).count
         let iterations = options.subpixel?.positionCorrection?.iterations ?? 0
         let total = binCount + iterations

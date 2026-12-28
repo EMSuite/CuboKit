@@ -18,14 +18,15 @@ import Testing
             #expect(allowed == (VirtualDiffraction.metalIsAvailable ? .available : .unavailable(.noMetalDevice)))
         }
         #expect(ResidentCube.defaultMemoryLimit == Int(Double(physical) * 0.5))
+        #expect(!ResidentCube.fits(shape, memoryLimit: 1535) && ResidentCube.fits(shape, memoryLimit: 1536) == VirtualDiffraction.metalIsAvailable)
     }
 
-    /// With the caller's limit the sentence names the limit, not half of a Mac's memory.
+    /// With the caller's limit the sentence names the limit, not half of the device's memory.
     @Test func residentCubeMessage() {
         let own = ResidentCube.UnavailableReason.exceedsMemoryCap(bytes: 5_000_000_000, cap: 2_000_000_000, physicalMemory: 8_000_000_000)
         #expect(own.message == "The cube is 5.0 GB in memory; a resident cube may use at most 2.0 GB here.")
         let half = ResidentCube.UnavailableReason.exceedsMemoryCap(bytes: 5_000_000_000, cap: 4_000_000_000, physicalMemory: 8_000_000_000)
-        #expect(half.message.contains("half of this Mac's memory (4.0 GB of 8.0 GB)"))
+        #expect(half.message.contains("half of this device's memory (4.0 GB of 8.0 GB)"))
         for reason in [own, .noMetalDevice, .exceedsMetalBufferLimit(bytes: 2, limit: 1)] { #expect(!reason.message.contains("Mac")) }
     }
 
@@ -34,6 +35,21 @@ import Testing
         let cube = try MemoryCube(shape: shape, values: [Float](repeating: 1, count: 384))
         #expect(try await ResidentCube(loading: cube, memoryLimit: 1536).byteCount == 1536)
         await #expect(throws: ResidentCubeError.self) { _ = try await ResidentCube(loading: cube, memoryLimit: 1535) }
+    }
+
+    /// Without a limit the polar cube keeps to half of the memory; nothing is read before the refusal.
+    @Test func polarCubeByDefault() async throws {
+        actor Nothing: CubeSource {
+            nonisolated let shape: CubeShape
+            init(_ shape: CubeShape) { self.shape = shape }
+            func readPattern(row: Int, column: Int) async throws -> DiffractionPattern { fatalError("never read") }
+            func readScanTile(rows: Range<Int>) async throws -> ScanTile { fatalError("never read") }
+        }
+        let source = Nothing(try CubeShape(scanRows: 1 << 20, scanColumns: 1 << 20, detectorRows: 8, detectorColumns: 8))
+        let polar = try PolarCube(detectorRows: 8, detectorColumns: 8, sampling: PolarSampling(annularCount: 12))
+        let refused = await #expect(throws: CuboVirtualError.self) { try await polar.transform(source: source, calibration: Calibration()) }
+        let half = String(format: "%.1f GB", Double(ProcessInfo.processInfo.physicalMemory / 2) / 1e9)
+        #expect(refused.map { "\($0)" }?.contains("would not fit in \(half)") == true)
     }
 
     /// The polar cube and the cube in memory count together; a source that is read from elsewhere does not count.

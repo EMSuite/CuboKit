@@ -20,4 +20,14 @@ import Testing
             #expect(throws: MemoryCapExceeded(what: what, bytes: bytes, cap: bytes - 1)) { try run(bytes - 1) }
         }
     }
+
+    /// Without a limit the call keeps to what a Mac always gave it. The refusal names the limit, and comes before anything is taken.
+    @Test func theDefaultIsHalfOfTheMemory() throws {
+        let f = try ScanVectorField(scanRows: 2, scanColumns: 2, row: [1, 2, 3, 5], column: [2, 1, 4, 3])
+        let k = try IDPCPhysicalCalibration(rowSamplingAngstrom: 1, columnSamplingAngstrom: 1, reciprocalAngstromPerDetectorPixel: 0.01)
+        let half = Int(clamping: ProcessInfo.processInfo.physicalMemory / 2), wide = IDPCBoundary.zeroPadded(factor: 1 << 22)
+        let runs: [() throws -> Void] = [{ _ = try DPC.reconstruct(f, paddingFactor: 0x1p22) }, { _ = try IDPC.integrate(f, boundary: wide) },
+                                         { _ = try IDPC.integratePhysical(f, calibration: k, boundary: wide) }]
+        for run in runs { #expect(#expect(throws: MemoryCapExceeded.self) { try run() }?.cap == half) }
+    }
 }

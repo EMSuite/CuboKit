@@ -349,7 +349,7 @@ public struct PolarCube: Sendable {
         let held = (source as? MemoryCube)?.byteCount ?? (source as? ResidentCube)?.byteCount ?? 0
         let (together, sumOverflow) = bytes.addingReportingOverflow(held)
         guard !overflow, !bytesOverflow, !sumOverflow, together <= memoryLimit else {
-            throw CuboVirtualError.invalidInput("the polar cube of \(shape.scanCount) patterns of \(size) cells would not fit in memory"
+            throw CuboVirtualError.invalidInput("the polar cube of \(shape.scanCount) patterns of \(size) cells would not fit in \(String(format: "%.1f GB", Double(memoryLimit) / 1e9))"
                 + (held > 0 ? " beside the \(held / 1_000_000) MB cube already held" : ""))
         }
         let constantPlacement: Bool = {

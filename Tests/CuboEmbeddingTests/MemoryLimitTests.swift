@@ -1,4 +1,5 @@
 import CuboEmbedding
+import Foundation
 import Testing
 
 // The caller's `memoryLimit` for the matrices of PCA, NMF and the Gaussian mixture (EMSuite plan 2.16).
@@ -16,7 +17,7 @@ import Testing
     }
 
     @Test func nmf() {
-        // The largest matrix: 8 rows of 2 components.
+        // The larger factor, W: 8 rows of 2 components.
         #expect(throws: Never.self) { try NMF.fit(x, rows: 8, columns: 3, components: 2, maxIterations: 1, memoryLimit: 128) }
         #expect(throws: FeaturizationError.self) { try NMF.fit(x, rows: 8, columns: 3, components: 2, maxIterations: 1, memoryLimit: 127) }
     }
@@ -29,6 +30,20 @@ import Testing
             }
             #expect(throws: Never.self, "\(type)") { try fit(bytes) }
             #expect(throws: FeaturizationError.self, "\(type)") { try fit(bytes - 1) }
+        }
+    }
+
+    /// Without a limit each keeps to half of the memory, and the refusal says so.
+    @Test func theDefaultIsHalfOfTheMemory() {
+        let half = String(format: "%.1f GB", Double(ProcessInfo.processInfo.physicalMemory / 2) / 1e9), columns = 1 << 20
+        let two = [Double](repeating: 1, count: 2 * columns)
+        let runs: [() throws -> Void] = [
+            { _ = try PCACovarianceAccumulator(columns: columns) }, { _ = try PCA.fit(two, rows: 2, columns: columns, components: 1) },
+            { _ = try NMF.fit([1, 2, 3, 4], rows: 2, columns: 2, components: 1 << 40) }, { _ = try GaussianMixture.fit(two, rows: 2, columns: columns, components: 1, seed: 0) },
+        ]
+        for run in runs {
+            let refused = #expect(throws: (any Error).self) { try run() }
+            #expect("\(refused!)".contains("in the \(half) "), "\(refused!)")
         }
     }
 }
