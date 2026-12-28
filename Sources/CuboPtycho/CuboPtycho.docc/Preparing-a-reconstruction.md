@@ -25,4 +25,9 @@ whole preparation of a cube in one call: amplitudes, positions, object shape and
 ``PreparedPtychography``. The three engines then take the same inputs: ``SingleslicePtychography``,
 ``MixedstatePtychography`` and ``MultislicePtychography``.
 
+For a scan whose amplitudes do not fit in memory, `PtychographyPreparation.prepareStream` takes the same inputs and returns a
+``PreparedPtychographyStream``. Its ``PtychographyAmplitudeStream`` holds the amplitudes as Float32 up to `memoryLimit` bytes and makes
+them again from the cube, a tile at a time, past it. `SingleslicePtychography.reconstructSingle` takes the stream and gives the same
+result either way.
+
 What the module does and does not provide is listed in <doc:Scope>.

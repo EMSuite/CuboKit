@@ -35,6 +35,7 @@ This fixture uses a nonuniform initial object. Agreement is not microscope valid
 `MixedstatePtychography` (several incoherent probe states, orthogonalisation, NumPy-compatible seeded
 starting states) and `MultislicePtychography` (a stack of slices with Fresnel propagators) follow the same
 conventions and tolerance. `PtychographyPreparation` builds the amplitudes, scan positions, object canvas and
-starting probe from a `CubeSource`, with py4DSTEM's conventions by default and the app's as named options.
+starting probe from a `CubeSource`, with py4DSTEM's conventions by default and the app's as named options. Only the Float32
+single-slice engine takes amplitudes that do not fit in memory (``PtychographyAmplitudeStream``).
 The Fourier-amplitude and aberration-fitting constraints, position refinement of the mixed-state and multislice engines, the projection schemes,
 batching and acceleration remain future work (`docs/ptycho.md`). Parallax is outside this API.

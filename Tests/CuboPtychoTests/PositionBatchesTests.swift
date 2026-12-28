@@ -65,7 +65,7 @@ import Testing
                 PositionBatches(count: count, bytesPerPosition: 1)
             }
             let visits = Mutex([Int](repeating: 0, count: count)), busy = Mutex(Set<Int>()), added = Mutex([Range<Int>]())
-            try batches.run(isCancelled: nil, transform: { position, slot, worker in
+            try batches.run(check: {}, transform: { position, slot, worker in
                 #expect(slot < batches.size && worker < batches.workers)
                 #expect(busy.withLock { $0.insert(worker).inserted })
                 visits.withLock { $0[position] += 1 }

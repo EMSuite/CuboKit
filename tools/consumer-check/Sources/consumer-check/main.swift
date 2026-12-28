@@ -265,6 +265,18 @@ do {
     check("CuboPtycho error normalisation and position correction", normalized.errors.count == 1 && energyNormalized.errors.count == 1
           && corrected.positions.count == prepared.positions.count && corrected.errors.count == 1
           && PtychographyPositionCorrection().stepSize == 0.5)
+    // Amplitudes held as Float32 or made again from the cube in every iteration: the same result.
+    let streamed = try await PtychographyPreparation.prepareStream(
+        source: eager, origins: .uniform(row: 0.3, column: -0.2), geometry: PtychographyScanGeometry(scanSamplingRow: 1, scanSamplingColumn: 1),
+        objectSamplingRow: 0.5, objectSamplingColumn: 0.5, wavelength: 0.025, semiangle: 10, memoryLimit: 0)
+    let held: PtychographyAmplitudeStream = try await PtychographyPreparation.amplitudeStream(from: eager, origins: .uniform(row: 0.3, column: -0.2))
+    let fromCube = try await SingleslicePtychography.reconstructSingle(amplitudes: streamed.amplitudes, positions: streamed.positions,
+                                                                       object: streamed.object, probe: streamed.probe, iterations: 1)
+    let fromMemory = try await SingleslicePtychography.reconstructSingle(amplitudes: held, positions: streamed.positions,
+                                                                         object: streamed.object, probe: streamed.probe, iterations: 1)
+    check("CuboPtycho amplitude stream", held.isHeld && !streamed.amplitudes.isHeld && fromCube.errors == fromMemory.errors
+          && fromCube.object.real == fromMemory.object.real
+          && PtychographyAmplitudeStream.heldByteCount(for: eager.shape) == prepared.amplitudes.values.count * 4)
     // App options: the object amplitude toggle and the higher-order probe terms.
     let terms = PtychographyAberrationTerm.polar(radialOrder: 2, angularOrder: 3, magnitude: 1000, azimuth: 0.1)
         + [PtychographyAberrationTerm(radialOrder: 6, angularOrder: 0, coefficient: 1e9)]

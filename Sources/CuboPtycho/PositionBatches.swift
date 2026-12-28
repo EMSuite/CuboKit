@@ -36,14 +36,17 @@ package struct PositionBatches: Sendable {
     }
 
     /// Calls `transform(position, slot, worker)` for every position of a batch, concurrently (a worker runs one at a time, a slot
-    /// belongs to one position), then `add(positions, part)` for every part, concurrently, then goes to the next batch.
-    /// `isCancelled` is asked on the caller's thread before each batch.
-    package func run(isCancelled: (() -> Bool)?, transform: @Sendable (_ position: Int, _ slot: Int, _ worker: Int) -> Void,
+    /// belongs to one position; all positions, or those of `positions`), then `add(positions, part)` for every part, concurrently,
+    /// then goes to the next batch.
+    /// `check` is called on the caller's thread before each batch and stops the pass by throwing.
+    package func run(_ positions: Range<Int>? = nil, check: () throws -> Void,
+                     transform: @Sendable (_ position: Int, _ slot: Int, _ worker: Int) -> Void,
                      parts: Int, add: @Sendable (_ positions: Range<Int>, _ part: Int) -> Void) throws {
-        var first = 0
-        while first < count {
-            try checkCancelled(isCancelled)
-            let batch = first..<min(first + size, count)
+        let positions = positions ?? 0..<count
+        var first = positions.lowerBound
+        while first < positions.upperBound {
+            try check()
+            let batch = first..<min(first + size, positions.upperBound)
             let next = Atomic<Int>(batch.lowerBound)
             DispatchQueue.concurrentPerform(iterations: min(workers, batch.count)) { worker in
                 while true {

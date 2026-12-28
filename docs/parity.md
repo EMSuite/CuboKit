@@ -408,7 +408,7 @@ Supported input and numerical details: `docs/hot-pixels.md`.
 | `SingleslicePtychography.reconstruct` gradient descent | `SingleslicePtychography.reconstruct` | partial: preprocessed amplitudes, complex object, fixed positions, full batches, probe updates, threshold/pure-phase object constraints, probe centre-of-mass (`fixProbeCenterOfMass`, default off), probe amplitude top-hat, fixed aperture (`fixProbeAperture`) and real-space support (`probeSupportMask`), py4DSTEM's error normalisation (`errorNormalization`), position correction (`positionCorrection`: `positions_step_size`, `max_position_update_distance`, `max_position_total_distance`, `fix_positions_com`); Fourier-amplitude, aberration-fitting, object filters, batching and the projection schemes absent |
 | `MixedstatePtychography.reconstruct` (gradient descent) | `MixedstatePtychography.reconstruct`, `.orthogonalize`, `.initialProbes` | partial: as single-slice, with `orthogonalizeProbes`; `fix_probe_com` shifts every state by state 0's centre of mass; aperture constrains state 0, amplitude and support every state; the NumPy `RandomState` initial states are reproduced for a given seed; per-state eigenvector phase is a convention (tests align it) |
 | `MultislicePtychography.reconstruct` (gradient descent), `_precompute_propagator_arrays` | `MultislicePtychography.reconstruct`, `.propagators` | partial: slice stack, `slice_thicknesses` per interval, `identical_slices`, probe constraints as single-slice; `kz_regularization_filter`, `theta_x/theta_y`, TV and `middle_focus` absent; the caller gives one thickness per interval (py4DSTEM broadcasts a scalar) |
-| `_normalize_diffraction_intensities` | `PtychographyPreparation.amplitudes` | partial: per-position origins, order-1 (bilinear) and order-3 (spline, grid-wrap) shifts, square root of the clipped values, the mean intensity; `crop_patterns`, `positions_mask`, `region_of_interest_shape` resampling absent |
+| `_normalize_diffraction_intensities` | `PtychographyPreparation.amplitudes`, `.amplitudeStream` (Float32) | partial: per-position origins, order-1 (bilinear) and order-3 (spline, grid-wrap) shifts, square root of the clipped values, the mean intensity; `crop_patterns`, `positions_mask`, `region_of_interest_shape` resampling absent |
 | `_calculate_scan_positions_in_pixels` (raster) | `PtychographyPreparation.scanPositions` | done: rotation (Float32 matrix as py4DSTEM), transpose, padding; `initial_scan_positions` and `positions_offset_ang` absent |
 | `_initialize_object`, `center_positions_in_fov` | `objectShape`, `centerPositions` | done (`object_fov_ang` absent) |
 | `_initialize_probe` (no vacuum probe) | `PtychographyPreparation.initialProbe` | done for the aperture probe with defocus, C12, C30; vacuum probes absent |
@@ -502,6 +502,12 @@ parked for later. Speed against py4DSTEM is in `docs/benchmarks.md`.
   per core) and adds them up in scan order, so the result is bit-identical for every batch size and number of cores. The buffers of a
   batch take at most 256 MB, unless a single position needs more; large detectors in Double therefore use fewer cores
   (1024 x 1024 three, with position correction 512 x 512 five to seven). The multislice and mixed-state engines run on one core.
+- **Ptychography on a scan that does not fit in memory.** `PtychographyPreparation.amplitudeStream` holds the amplitudes as Float32 (half
+  of the Double stack) up to a byte limit; past it `reconstructSingle` makes them again from the cube in every iteration, a tile at a
+  time, and gives the same bits. 160 x 160 positions of 128 x 128 (Linux, bilinear, one iteration): 0.19 GB at the peak streamed, 1.7 GB
+  held, 5.0 GB from the Double array. Each iteration then also reads the file and shifts every pattern,
+  on fewer cores at large detectors (1024 x 1024 three). The Double, multislice and
+  mixed-state engines and position correction still need the whole stack.
 - **Double FFT on lengths vDSP does not take** (Bluestein: padded parallax sizes, ptychography detectors such as 165) is bound
   by vDSP's Double FFT; a vectorised Bluestein on vDSP's DFT measured 1.1x and was not kept. Float32 callers use
   `ParallaxFourierShifter.shiftedSingle` and single-slice ptychography `.single`, which take every size. The hot-pixel mean
