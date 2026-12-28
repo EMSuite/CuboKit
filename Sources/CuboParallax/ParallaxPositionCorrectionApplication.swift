@@ -8,7 +8,7 @@ extension ParallaxSubpixel {
     /// kernel density at the Float offsets, rounded to Float for scoring. Mean scores are Float sums in index order.
     static func correctPositionsApplication(images: [[Double]], rows: Int, columns: Int, shifts: [ParallaxShift],
         window doubleWindow: [Double], factor doubleFactor: Double, sigmaPixels: Double, lanczosOrder: Int?, lowpass: Bool,
-        options: ParallaxPositionCorrectionOptions, isCancelled: (() -> Bool)?,
+        options: ParallaxPositionCorrectionOptions, memoryLimit: Int, isCancelled: (() -> Bool)?,
         progress: ((_ completed: Int, _ total: Int) -> Void)?) throws -> ParallaxPositionCorrectionResult {
         guard options.gaussianSigma == nil, options.lowpass == nil, options.highpass == nil,
             options.initialStep.isFinite, options.minimumStep.isFinite, options.stepFactor.isFinite,
@@ -26,7 +26,8 @@ extension ParallaxSubpixel {
             try parallaxCheckCancelled(isCancelled)
             let result = try kernelDensity(images: images, rows: rows, columns: columns, shifts: shifts, factor: doubleFactor,
                 sigmaPixels: sigmaPixels, lanczosOrder: lanczosOrder, lowpass: lowpass,
-                probeOffsets: ParallaxProbeOffsets(rows: probeRows.map(Double.init), columns: probeColumns.map(Double.init)))
+                probeOffsets: ParallaxProbeOffsets(rows: probeRows.map(Double.init), columns: probeColumns.map(Double.init)),
+                memoryLimit: memoryLimit)
             return (result, result.image.map(Float.init))
         }
         func scoreMap(_ image: [Float], outRows: Int, outColumns: Int, _ dr: [Float], _ dc: [Float], window: [Float]?) throws -> [Float] {

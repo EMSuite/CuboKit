@@ -89,20 +89,23 @@ public enum GaussianMixture {
     /// rounding.
     ///
     /// `isCancelled` is asked at the start of every EM iteration; when it answers true the call throws `CancellationError`.
+    /// Throws `invalidInput` when the covariances or the responsibilities need more than `memoryLimit` bytes each (half of the
+    /// memory by default).
     public static func fit(_ x: [Double], rows n: Int, columns d: Int, components k: Int,
                            covarianceType: CovarianceType = .full, seed: UInt32, regCovar: Double = 1e-6,
                            tolerance: Double = 1e-3, maxIterations: Int = 100,
+                           memoryLimit: Int = Int(clamping: ProcessInfo.processInfo.physicalMemory / 2),
                            isCancelled: (@Sendable () -> Bool)? = nil) throws -> Fit {
         guard n >= 2, d > 0, fills(x.count, rows: n, columns: d) else {
             throw FeaturizationError.invalidInput("x.count \(x.count) is not rows \(n) × columns \(d), or fewer than two rows")
         }
         guard k >= 1, k <= n else { throw FeaturizationError.invalidInput("components \(k) must be in 1...\(n)") }
         let covariances = switch covarianceType {
-        case .full: isAllocatable(rows: d, columns: d, matrices: k)
-        case .tied: isAllocatable(rows: d, columns: d)
-        case .diag, .spherical: isAllocatable(rows: k, columns: d)
+        case .full: isAllocatable(rows: d, columns: d, matrices: k, limit: memoryLimit)
+        case .tied: isAllocatable(rows: d, columns: d, limit: memoryLimit)
+        case .diag, .spherical: isAllocatable(rows: k, columns: d, limit: memoryLimit)
         }
-        guard covariances, isAllocatable(rows: n, columns: k) else {
+        guard covariances, isAllocatable(rows: n, columns: k, limit: memoryLimit) else {
             throw FeaturizationError.invalidInput("\(k) components for \(n) rows × \(d) columns do not fit in memory")
         }
         guard regCovar >= 0, tolerance >= 0, maxIterations >= 1 else {

@@ -18,10 +18,11 @@ public struct PCACovarianceAccumulator: Sendable, Equatable {
     /// Centred scatter Σ (x − mean)(x − mean)ᵀ, `columns × columns` row-major; only the upper triangle is kept.
     var scatter: [Double]
 
-    /// An empty accumulator for rows of `columns` features; `invalidShape` when their covariance would not fit in memory.
-    public init(columns: Int) throws {
+    /// An empty accumulator for rows of `columns` features; `invalidShape` when their covariance needs more than
+    /// `memoryLimit` bytes (half of the memory by default).
+    public init(columns: Int, memoryLimit: Int = Int(clamping: ProcessInfo.processInfo.physicalMemory / 2)) throws {
         guard columns > 0 else { throw EmbeddingError.invalidShape("columns must be positive") }
-        guard isAllocatable(rows: columns, columns: columns) else {
+        guard isAllocatable(rows: columns, columns: columns, limit: memoryLimit) else {
             throw EmbeddingError.invalidShape("a covariance of \(columns) × \(columns) does not fit in memory")
         }
         self.columns = columns

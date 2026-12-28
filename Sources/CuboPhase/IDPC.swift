@@ -33,11 +33,13 @@ public enum IDPC {
     /// Mean-subtracts each component before padding and the phase after cropping.
     /// Sampling sets spatial units; `gradientScale` converts input values to a gradient.
     /// The field must already be rotated/transposed into the scan frame by the caller.
-    /// A padded grid that would not fit in memory throws `MemoryCapExceeded`.
+    /// A padded grid that needs more than `memoryLimit` bytes (32 a point; half the physical memory by default) throws
+    /// `MemoryCapExceeded`.
     public static func integrate(_ field: ScanVectorField, rowSampling: Double = 1,
                                  columnSampling: Double = 1, gradientScale: Double = 1,
                                  regularization: Double = 1e-4,
-                                 boundary: IDPCBoundary = .zeroPadded(factor:2)) throws -> [Double] {
+                                 boundary: IDPCBoundary = .zeroPadded(factor:2),
+                                 memoryLimit: Int = MemoryCapExceeded.defaultCap()) throws -> [Double] {
         let rows = field.scanRows, columns = field.scanColumns
         guard rows > 1, columns > 1,
               rowSampling.isFinite, rowSampling > 0, columnSampling.isFinite, columnSampling > 0,
@@ -54,7 +56,8 @@ public enum IDPC {
         guard nr <= Int.max/nc, nr*nc <= Int.max/MemoryLayout<Double>.stride else {
             throw CuboPhaseError.invalidParameter("iDPC padded element count overflows")
         }
-        _ = try checkedMapCount("The iDPC grid", rows: nr, columns: nc, elementBytes: 4 * MemoryLayout<Double>.stride)
+        _ = try checkedMapCount("The iDPC grid", rows: nr, columns: nc, elementBytes: 4 * MemoryLayout<Double>.stride,
+                                cap: memoryLimit)
         let qmax = pow(0.5/rowSampling,2)+pow(0.5/columnSampling,2)
         let epsilon = regularization*qmax
         guard qmax.isFinite, qmax > 0, epsilon.isFinite else {
@@ -95,10 +98,11 @@ public enum IDPC {
     /// Sampling is in Å per scan pixel and Å⁻¹ per detector pixel.
     public static func integratePhysical(_ field: ScanVectorField, calibration: IDPCPhysicalCalibration,
                                          regularization: Double = 1e-4,
-                                         boundary: IDPCBoundary = .zeroPadded(factor:2)) throws -> [Double] {
+                                         boundary: IDPCBoundary = .zeroPadded(factor:2),
+                                         memoryLimit: Int = MemoryCapExceeded.defaultCap()) throws -> [Double] {
         try integrate(field,rowSampling:calibration.rowSamplingAngstrom,
                       columnSampling:calibration.columnSamplingAngstrom,
                       gradientScale:2 * .pi * calibration.reciprocalAngstromPerDetectorPixel,
-                      regularization:regularization,boundary:boundary)
+                      regularization:regularization,boundary:boundary,memoryLimit:memoryLimit)
     }
 }

@@ -356,7 +356,7 @@ public struct ParallaxProcessingResult: Sendable {
 }
 
 extension ParallaxReconstruction {
-    /// Runs ``ParallaxPreprocessing/prepare(_:shape:reciprocalSampling:energyEV:threshold:edgeBlend:paddingRows:paddingColumns:detectorMask:retention:)``,
+    /// Runs ``ParallaxPreprocessing/prepare(_:shape:reciprocalSampling:energyEV:threshold:edgeBlend:paddingRows:paddingColumns:detectorMask:retention:memoryLimit:)``,
     /// ``reconstruct(_:options:isCancelled:progress:)`` and, if requested, the kernel-density upsampling with its position correction,
     /// chaining the individual public steps unchanged. `reciprocalSampling` is inverse angstroms per detector pixel and
     /// `scanSampling` angstroms per scan pixel; the upsampling limits use the row components as py4DSTEM does.
@@ -364,16 +364,21 @@ extension ParallaxReconstruction {
     ///
     /// `isCancelled` is polled throughout and throws `CancellationError` when it returns true. `progress` receives
     /// `(completed, total)` over the alignment bins followed by the position-correction iterations, if requested.
+    ///
+    /// `memoryLimit` is the most bytes the padded stacks may take, and again each upsampled image; nil keeps the defaults of
+    /// those two steps (all of the physical memory, and half of it).
     public static func process(_ values: [Double], shape: CubeShape, reciprocalSampling: ParallaxShift,
         scanSampling: ParallaxShift, energyEV: Double,
-        options: ParallaxProcessingOptions = .init(),
+        options: ParallaxProcessingOptions = .init(), memoryLimit: Int? = nil,
         isCancelled: (() -> Bool)? = nil,
         progress: ((_ completed: Int, _ total: Int) -> Void)? = nil) throws -> ParallaxProcessingResult {
         try parallaxCheckCancelled(isCancelled)
+        let stackLimit = memoryLimit ?? Int(clamping: ProcessInfo.processInfo.physicalMemory)
+        let imageLimit = memoryLimit ?? MemoryCapExceeded.defaultCap()
         let preprocessing = try ParallaxPreprocessing.prepare(values, shape: shape, reciprocalSampling: reciprocalSampling,
             energyEV: energyEV, threshold: options.threshold, edgeBlend: options.edgeBlend,
             paddingRows: options.paddingRows, paddingColumns: options.paddingColumns,
-            detectorMask: options.detectorMask, retention: options.retention)
+            detectorMask: options.detectorMask, retention: options.retention, memoryLimit: stackLimit)
         let binCount = try binSchedule(detectorIndices: preprocessing.detectorIndices, options: options.reconstruction).count
         let iterations = options.subpixel?.positionCorrection?.iterations ?? 0
         let total = binCount + iterations
@@ -397,7 +402,7 @@ extension ParallaxReconstruction {
                 rows: preprocessing.rows, columns: preprocessing.columns, shifts: reconstruction.shifts,
                 window: preprocessing.paddedWindow, scanSampling: scanSampling, factor: limits.factor,
                 sigmaPixels: subpixel.sigmaPixels, lanczosOrder: subpixel.lanczosOrder, lowpass: subpixel.lowpass,
-                options: positions, isCancelled: isCancelled,
+                options: positions, memoryLimit: imageLimit, isCancelled: isCancelled,
                 progress: progress.map { report in { done, _ in report(binCount + done, total) } })
             correction = result
             image = result.image
@@ -405,7 +410,7 @@ extension ParallaxReconstruction {
             image = try ParallaxSubpixel.kernelDensity(images: preprocessing.unshiftedStack,
                 rows: preprocessing.rows, columns: preprocessing.columns, shifts: reconstruction.shifts,
                 factor: limits.factor, sigmaPixels: subpixel.sigmaPixels, lanczosOrder: subpixel.lanczosOrder,
-                lowpass: subpixel.lowpass)
+                lowpass: subpixel.lowpass, memoryLimit: imageLimit)
         }
         return ParallaxProcessingResult(preprocessing: preprocessing, reconstruction: reconstruction,
             wavelength: wavelength, limits: limits, subpixel: image, positionCorrection: correction)

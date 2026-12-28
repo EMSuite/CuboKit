@@ -95,11 +95,13 @@ public enum ParallaxSubpixel: Sendable {
     /// `sigmaPixels * factor` (reflect boundaries, 4-sigma truncation) and divides by the blurred density
     /// (1 where the density is at most 1e-3). Optionally divides the spectrum by the pixel-sinc.
     ///
-    /// An upsampled image that would not fit in memory throws `MemoryCapExceeded`; a Lanczos order above 1024 and a
+    /// An upsampled image that needs more than `memoryLimit` bytes (32 a point; half the physical memory by default) throws
+    /// `MemoryCapExceeded`; a Lanczos order above 1024 and a
     /// shift or offset that is not finite or lands beyond 1e12 upsampled pixels throw `ParallaxError.invalidInput`.
     public static func kernelDensity(images: [[Double]], rows: Int, columns: Int, shifts: [ParallaxShift],
         factor: Double, sigmaPixels: Double = 0.125, lanczosOrder: Int? = nil, lowpass: Bool = false,
-        probeOffsets: ParallaxProbeOffsets? = nil) throws -> ParallaxSubpixelResult {
+        probeOffsets: ParallaxProbeOffsets? = nil,
+        memoryLimit: Int = MemoryCapExceeded.defaultCap()) throws -> ParallaxSubpixelResult {
         guard !images.isEmpty, images.count == shifts.count, factor.isFinite, factor >= 1, sigmaPixels.isFinite,
             sigmaPixels >= 0, probeOffsets == nil || (fills(probeOffsets!.rows.count, rows: rows, columns: columns) && probeOffsets!.columns.count == probeOffsets!.rows.count),
             lanczosOrder == nil || (1...maximumLanczosOrder).contains(lanczosOrder!),
@@ -109,7 +111,7 @@ public enum ParallaxSubpixel: Sendable {
             let outColumns = checkedInt((Double(columns) * factor).rounded(.toNearestOrEven)),
             outRows > 0, outColumns > 0, checkedProduct(outRows, outColumns) != nil else { throw ParallaxError.invalidInput }
         let total = try checkedMapCount("The upsampled parallax image", rows: outRows, columns: outColumns,
-            elementBytes: 4 * MemoryLayout<Double>.stride)
+            elementBytes: 4 * MemoryLayout<Double>.stride, cap: memoryLimit)
         var count = [Double](repeating: 0, count: total), output = count
         func wrap(_ v: Int, _ n: Int) -> Int { let r = v % n; return r >= 0 ? r : r + n }
         func sinc(_ x: Double) -> Double { x == 0 ? 1 : sin(.pi * x) / (.pi * x) }
@@ -210,10 +212,12 @@ public enum ParallaxSubpixel: Sendable {
     /// `lanczosOrder` if given. `window` is the padded edge window (`ParallaxPreprocessingResult.paddedWindow`).
     /// `options.variant` selects py4DSTEM's loop (the default) or the source application's.
     /// `isCancelled` is polled before every deposition and iteration and throws `CancellationError` when it returns
-    /// true; `progress` receives `(completed, total)` after each iteration.
+    /// true; `progress` receives `(completed, total)` after each iteration. `memoryLimit` is that of
+    /// `kernelDensity`, for each upsampled image.
     public static func correctPositions(images: [[Double]], rows: Int, columns: Int, shifts: [ParallaxShift],
         window: [Double], scanSampling: ParallaxShift, factor: Double, sigmaPixels: Double = 0.125,
         lanczosOrder: Int? = nil, lowpass: Bool = false, options: ParallaxPositionCorrectionOptions,
+        memoryLimit: Int = MemoryCapExceeded.defaultCap(),
         isCancelled: (() -> Bool)? = nil,
         progress: ((_ completed: Int, _ total: Int) -> Void)? = nil) throws -> ParallaxPositionCorrectionResult {
         guard fills(window.count, rows: rows, columns: columns), images.count == shifts.count,
@@ -224,14 +228,14 @@ public enum ParallaxSubpixel: Sendable {
         if options.variant == .application {
             return try correctPositionsApplication(images: images, rows: rows, columns: columns, shifts: shifts,
                 window: window, factor: factor, sigmaPixels: sigmaPixels, lanczosOrder: lanczosOrder, lowpass: lowpass,
-                options: options, isCancelled: isCancelled, progress: progress)
+                options: options, memoryLimit: memoryLimit, isCancelled: isCancelled, progress: progress)
         }
         var dr = [Double](repeating: 0, count: n), dc = dr
         var step = [Double](repeating: options.initialStep, count: n)
         func kde() throws -> ParallaxSubpixelResult {
             try kernelDensity(images: images, rows: rows, columns: columns, shifts: shifts, factor: factor,
                 sigmaPixels: sigmaPixels, lanczosOrder: lanczosOrder, lowpass: lowpass,
-                probeOffsets: ParallaxProbeOffsets(rows: dr, columns: dc))
+                probeOffsets: ParallaxProbeOffsets(rows: dr, columns: dc), memoryLimit: memoryLimit)
         }
         try parallaxCheckCancelled(isCancelled)
         var image = try kde()

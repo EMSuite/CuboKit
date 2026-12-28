@@ -26,10 +26,12 @@ public enum DPC {
     ///
     /// `isCancelled` is asked before every iteration and throws `CancellationError` when it answers true; `progress` receives
     /// `(iterationsRun, maxIterations)` after each one, a backtracked one included (a run that stops at `stoppingCriterion`
-    /// ends below `maxIterations`). A padded grid that would not fit in memory throws `MemoryCapExceeded`.
+    /// ends below `maxIterations`). A padded grid whose maps need more than `memoryLimit`
+    /// bytes (72 a point; half the physical memory by default) throws `MemoryCapExceeded`.
     public static func reconstruct(_ field: ScanVectorField, scanSampling: (row: Double, column: Double) = (1, 1),
                                    paddingFactor: Double = 2, maxIterations: Int = 64, stepSize: Double = 0.5,
                                    stoppingCriterion: Double = 1e-6, backtrack: Bool = true,
+                                   memoryLimit: Int = MemoryCapExceeded.defaultCap(),
                                    isCancelled: (() -> Bool)? = nil,
                                    progress: ((_ completed: Int, _ total: Int) -> Void)? = nil) throws -> DPCReconstruction {
         let R = field.scanRows, C = field.scanColumns
@@ -50,7 +52,8 @@ public enum DPC {
             throw CuboPhaseError.invalidParameter("a padding factor of \(paddingFactor) is too large")
         }
         // Nine Double maps of the padded grid live at once (φ, the two operators, the two gradients with their imaginary parts, the update).
-        _ = try checkedMapCount("The DPC grid", rows: Rp, columns: Cp, elementBytes: 9 * MemoryLayout<Double>.stride)
+        _ = try checkedMapCount("The DPC grid", rows: Rp, columns: Cp, elementBytes: 9 * MemoryLayout<Double>.stride,
+                                cap: memoryLimit)
         let kx = fftfreq(Rp, scanSampling.row), ky = fftfreq(Cp, scanSampling.column)
         // k_den = 1 / (kx² + ky²), 0 at the origin (1/∞); kx_op = −0.25 i kx k_den, so FFT·op = (−b·g, a·g), g = −0.25 kx k_den.
         var gx = [Double](repeating: 0, count: Rp * Cp), gy = gx
