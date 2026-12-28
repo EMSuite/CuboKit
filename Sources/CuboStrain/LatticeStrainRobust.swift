@@ -15,7 +15,8 @@ extension LatticeStrain {
     ///
     /// `weightExponent` (0 to 2) is the power of the intensity a peak weighs with in the sum of squared distances. 1, the
     /// default, is mac4DSTEM's rule and what counting noise asks for. 0 weights all peaks equally, and 2 is the weight of
-    /// py4DSTEM's `fit_lattice_vectors` (``fit(_:minimumPeaks:)``, without the pass that drops peaks). In a thick crystal
+    /// py4DSTEM's `fit_lattice_vectors` (``fit(_:origin:minimumPeaks:)``, which drops no peak) down to a thousandth of the
+    /// brightest peak: fainter ones weigh 1e-6 here, the floor below, and less there. In a thick crystal
     /// a bright disk is not filled evenly, so its correlation maximum lies off its centre by a fraction of a pixel that
     /// does not shrink with the intensity; a smaller power then keeps a few bright disks from deciding the lattice. For
     /// any power but 1 the weights are the intensities divided by the largest one, raised to the power in Double and

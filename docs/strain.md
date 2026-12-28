@@ -29,15 +29,17 @@ Primary path, pinned to py4DSTEM 0.14.19 (`f050d207`):
    theta=(beta01-beta10)/2. Coordinate rotation is counterclockwise in degrees;
    theta remains in radians with py4DSTEM's sign.
 
-The three compatibility options are independent:
+The four compatibility options are independent:
 
 - `fitIntensityOnce`: Float32 inputs/output, Double normal equations weighted by
   intensity once, weights floored at 1e-6, RMS residual. This exposes the original
   fit helper; the app's subsequent local robust refit/orchestration is not implied.
 - `fitRobust`: the same weights, then one pass that drops peaks off the lattice and fits the rest again. Its
-  `weightExponent` (in a scan `StrainMapOptions.robustWeightExponent`) sets the power of the intensity: 1 by default, 0
-  weights all peaks alike. py4DSTEM's fit has the power 2 and drops nothing. On its public Si/SiGe scan the maps with a
-  smaller power lie closer to the strain that the measured Ge content allows (#124); one scan does not settle a default.
+  `weightExponent` (in a scan `StrainMapOptions.robustWeightExponent`) sets the power of the intensity: 1 by default,
+  0 weights all peaks alike. py4DSTEM's fit has the power 2 and drops nothing; with 2 the two agree for disks down to
+  a thousandth of the brightest, below which the floor of 1e-6 holds the weight up here. On its public Si/SiGe scan
+  the maps with a smaller power lie closer to the strain that the measured Ge content allows (#124); one scan does not
+  settle a default.
 - `referenceMAD`: Float32 component medians followed by rejection when the sum
   of the two vector distances exceeds median distance + max(3*1.4826*MAD,
   0.02*mean basis length). Retain all candidates if fewer than half survive.
@@ -61,21 +63,20 @@ Result-returning variants (0.6.0; the plain calls are unchanged and delegate to 
 - `StrainMapResult.referenceInlierCount`: positions the reference is the median of (equals `referencePositionCount`
   for the median method, the MAD-retained count for `.madRejection`, 0 for a supplied reference).
 
-The compatibility options are mac4DSTEM's original helpers, kept as numeric functions only. Their pins come from a
-frozen copy of that original text (`tools/strain/pins.py` compiles it with `swiftc`, removing only access and
-isolation qualifiers; it never imports or executes CuboStrain). The generator checks Python 3.12.4, NumPy 2.5.0,
-py4DSTEM 0.14.19 and the reference commit. Inputs include exact planted lattices,
-unequal-intensity noise that distinguishes weighting, a reference population
-that distinguishes MAD rejection, repeated vector clusters, and peaks measured
-on public `small_datacube.dm4` crop [0,0,200:312,200:312]. Its input SHA256 and
-source SHA256 are in `Fixtures/strain.json`. Numeric arrays are little-endian
-binary f64, under 5 KB total.
+The compatibility options are mac4DSTEM's original helpers, kept as numeric functions only. The pins of all but
+`fitRobust` come from a frozen copy of that original text (`tools/strain/pins.py` compiles it with `swiftc`, removing
+only access and isolation qualifiers; it never imports or executes CuboStrain). The generator checks Python 3.12.4,
+NumPy 2.5.0, py4DSTEM 0.14.19 and the reference commit. Inputs include exact planted lattices, unequal-intensity noise
+that distinguishes weighting, a reference population that distinguishes MAD rejection, repeated vector clusters, and
+peaks measured on public `small_datacube.dm4` crop [0,0,200:312,200:312]. Its input SHA256 and source SHA256 are in
+`Fixtures/strain.json`. Numeric arrays are little-endian binary f64, under 5 KB total.
 
-Absolute tolerance 1e-10 for primary fits/strains (no bit-exact claim across SVD
-implementations); measured maximum fit gap 5.33e-15, strain gap 8.88e-16 on the
-pins. Compatibility helpers match their original-source pins exactly (tolerance
-0). These pins establish reference agreement and recover planted strain; they
-are not microscope validation or performance measurements.
+Absolute tolerance 1e-10 for primary fits/strains (no bit-exact claim across SVD implementations); measured maximum
+fit gap 5.33e-15, strain gap 8.88e-16 on the pins. Compatibility helpers match their original-source pins exactly
+(tolerance 0). `fitRobust` has no such pin: `StrainRobustTests` compares it with a transcription of the formulas by
+hand (1e-6 of the vector length), its power 2 with `LatticeStrain.fit`, and its default with the bits it gave before
+the power could be chosen. These pins establish reference agreement and recover planted strain; they are not
+microscope validation or performance measurements.
 
 ## Scan-level API: `StrainMapping`
 
@@ -108,15 +109,17 @@ pixel size) are applied by the caller before the peaks arrive.
    (`StrainMapResult`) has the maxima and directions used, the validity flags (scan mask and enough indexed peaks),
    per-position origin, g1, g2 and residual, the reference, and exx, eyy, exy, theta, all flat Double arrays with NaN at
    unfitted positions (py4DSTEM stores 0 in the fit maps and meaningless strain values there, flagged only by `mask`).
-4. The mac4DSTEM variants stay the existing named options, now selectable per run: `fitMethod = .intensityOnce`,
-   `referenceMethod = .madRejection`; the consensus basis (`chooseBasisConsensus`) is used by passing
-   `StrainDirections.lattice(basis:)` as the directions. py4DSTEM is the default of every option.
+4. The mac4DSTEM variants stay the existing named options, now selectable per run: `fitMethod = .intensityOnce` or
+   `.robustIntensityOnce` (with `robustWeightExponent`), `referenceMethod = .madRejection`; the consensus basis
+   (`chooseBasisConsensus`) is used by passing `StrainDirections.lattice(basis:)` as the directions. py4DSTEM is the
+   default of every option.
 
 Validation (`StrainMappingError.invalidInput`, `LatticeStrainError`): peak lists that do not match the scan, a mask,
 weights or region of the wrong length or non-finite, non-positive sampling, a negative or non-finite
-`maximumPeakSpacing`, `minimumPeaks` below 1, a non-finite rotation or peak, fewer than three maxima, an index out of
-range, a degenerate basis (`singularBasis`), no fitted position for a median reference (`emptyReference`). Where py4DSTEM
-would index out of range or return NaN, the kit refuses with the reason.
+`maximumPeakSpacing`, `minimumPeaks` below 1, a `robustWeightExponent` outside 0 to 2 (with any fit method), a
+non-finite rotation or peak, fewer than three maxima, an index out of range, a degenerate basis (`singularBasis`), no
+fitted position for a median reference (`emptyReference`). Where py4DSTEM would index out of range or return NaN, the
+kit refuses with the reason.
 
 ### Pins
 

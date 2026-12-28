@@ -169,8 +169,9 @@ public struct StrainMapOptions: Sendable, Equatable {
     public var referenceMethod: StrainReferenceMethod = .median
     /// py4DSTEM's fit or the intensity-once variant.
     public var fitMethod: StrainFitMethod = .py4DSTEM
-    /// The power (0 to 2) of its intensity that a peak weighs with in ``StrainFitMethod/robustIntensityOnce``: 1 (mac4DSTEM), 0.5
-    /// or 0 (all peaks alike) keep a few bright disks from deciding the lattice. The other fit methods ignore it.
+    /// The power (0 to 2) of its intensity that a peak weighs with in ``StrainFitMethod/robustIntensityOnce``. 1 is mac4DSTEM's
+    /// rule; the smaller the power, down to 0 (all peaks alike), the less a few bright disks decide the lattice. The other fit
+    /// methods do not use it, but a value outside 0 to 2 is refused with each of them.
     public var robustWeightExponent: Double = 1
     /// Nearest direction (py4DSTEM) or basis rounding.
     public var indexing: StrainIndexing = .nearestDirection

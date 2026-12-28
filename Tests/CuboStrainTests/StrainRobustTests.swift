@@ -102,7 +102,7 @@ import CuboStrain
         return numbers(a) == numbers(b)
     }
 
-    /// The power of the intensity (CuboKit#124): 1 is the fit as it was, bit for bit, and the others follow the transcription.
+    /// The power of the intensity (CuboKit#124): 1 is the default, and every power follows the transcription.
     @Test(arguments: [0, 0.5, 1, 1.5, 2]) func weightExponentMatchesTranscription(exponent: Double) throws {
         var peaks = lattice(rowScale: 0.99) { h, k in 1000 / Double(1 + h * h + 3 * k * k) }
         // Every node off its place by a different amount, so that each weight shows; one outlier.
@@ -122,6 +122,41 @@ import CuboStrain
         let bright = peaks.map { var p = $0; p.intensity *= 1e12; return p }
         let again = try #require(try LatticeStrain.fitRobust(bright, weightExponent: exponent))
         close(again.basis.g1.row, fit.basis.g1.row, 1e-6, scale: 10); close(again.basis.g2.column, fit.basis.g2.column, 1e-6, scale: 10)
+    }
+
+    /// Peaks with offsets and intensities that need no math library, so that every machine fits the same numbers.
+    func uneven(outlier: Bool, intensity: (Int) -> Double) -> [LatticePeak] {
+        var peaks = lattice(rowScale: 0.99)
+        for i in peaks.indices {
+            peaks[i].vector.row += Double((7 * i) % 11 - 5) / 100; peaks[i].vector.column += Double((5 * i) % 13 - 6) / 120
+            peaks[i].intensity = intensity(i)
+        }
+        if outlier { peaks.append(.init(row: g1.row + 0.9, column: g1.column - 1.1, intensity: 300, h: 1, k: 0)) }
+        return peaks
+    }
+
+    /// The default gives the bits it gave before the power could be chosen (CuboKit 38f6d39): one set below 1e10 whose outlier is dropped, one above.
+    @Test func theDefaultFitKeepsItsBits() throws {
+        func bits(_ peaks: [LatticePeak]) throws -> [UInt32] {
+            let f = try #require(try LatticeStrain.fitRobust(peaks))
+            return [f.origin.row, f.origin.column, f.basis.g1.row, f.basis.g1.column, f.basis.g2.row, f.basis.g2.column, f.residual].map { Float($0).bitPattern }
+        }
+        let ordinary = try bits(uneven(outlier: true) { 1000 / Double(1 + $0 % 7) })
+        #expect(ordinary == [3141119301, 3147588189, 1092722045, 1067882669, 3213578404, 1092200905, 1027212037], "\(ordinary)")
+        let bright = try bits(uneven(outlier: false) { 3e12 / Double(1 + $0 % 5) })
+        #expect(bright == [3136189815, 991283660, 1092722918, 1067917268, 3213537729, 1092192249, 1026959385], "\(bright)")
+    }
+
+    /// The power 2 is py4DSTEM's weight (`LatticeStrain.fit`, pinned to it) as long as no disk is fainter than a thousandth of the brightest.
+    @Test func thePower2IsTheWeightOfPy4DSTEM() throws {
+        let peaks = uneven(outlier: false) { 500 / Double(1 + ($0 * $0) % 499) }
+        #expect(peaks.map(\.intensity).min()! < 1.1, "the premise: about 1 to 500")
+        let robust = try #require(try LatticeStrain.fitRobust(peaks, weightExponent: 2)), fit = try #require(try LatticeStrain.fit(peaks))
+        let one = try #require(try LatticeStrain.fitRobust(peaks))
+        func numbers(_ f: LatticeFit) -> [Double] { [f.origin.row, f.origin.column, f.basis.g1.row, f.basis.g1.column, f.basis.g2.row, f.basis.g2.column] }
+        func gap(_ a: LatticeFit, _ b: LatticeFit) -> Double { zip(numbers(a), numbers(b)).map { abs($0 - $1) }.max()! }
+        #expect(gap(robust, fit) < 1e-5, "\(gap(robust, fit))")
+        #expect(gap(one, fit) > 1e-3, "the premise: the power shows, \(gap(one, fit))")
     }
 
     /// Two bright disks 0.3 px off their nodes, as uneven filling leaves them in a thick crystal: the smaller the power, the
