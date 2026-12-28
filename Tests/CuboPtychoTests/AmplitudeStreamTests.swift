@@ -175,7 +175,7 @@ import Testing
                                                                         probe: s.probe, iterations: 2, isCancelled: $0)
             }
             // at the start, before each iteration, and in it before each batch and, streamed, what the pass over the cube asks
-            let all = 1 + 2 * (1 + batches + (memoryLimit == 0 ? tiles + batches : 0))
+            let reading: Int = memoryLimit == 0 ? tiles + batches : 0, all: Int = 1 + 2 * (1 + batches + reading)
             #expect(try await questions(cancelAt: 0, second) == all)
             for k in 1...all { #expect(try await questions(cancelAt: k, second) == k) }
         }

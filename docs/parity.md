@@ -498,10 +498,11 @@ parked for later. Speed against py4DSTEM is in `docs/benchmarks.md`.
   6.4 ms staged against 2.4 ms on the CPU, mask mean 9.7 against 1.6). The virtual image and the centre of mass are faster on
   Metal for a `MemoryCube`, the centre of mass at 128 x 128 detectors is not (one thread per pattern). Choosing the path is
   the app's.
-- **Single-slice ptychography uses every core and keeps its numbers.** An iteration transforms the positions in batches (at most four
-  per core) and adds them up in scan order, so the result is bit-identical for every batch size and number of cores. The buffers of a
-  batch take at most 256 MB, unless a single position needs more; large detectors in Double therefore use fewer cores
-  (1024 x 1024 three, with position correction 512 x 512 five to seven). The multislice and mixed-state engines run on one core.
+- **Ptychography uses every core and keeps its numbers.** An iteration transforms the positions in batches (at most four per core)
+  and adds them up in scan order, so the result is bit-identical for every batch size and number of cores, in all three engines. The
+  buffers of a batch take at most 256 MB, unless a single position needs more; large detectors, and many slices or states, in Double
+  therefore use fewer cores (1024 x 1024 three, with position correction 512 x 512 five to seven; four slices at 512 x 512 six, at
+  1024 x 1024 one).
 - **Ptychography on a scan that does not fit in memory.** `PtychographyPreparation.amplitudeStream` holds the amplitudes as Float32 (half
   of the Double stack) up to a byte limit; past it `reconstructSingle` makes them again from the cube in every iteration, a tile at a
   time, and gives the same bits. 160 x 160 positions of 128 x 128 (Linux, bilinear, one iteration): 0.19 GB at the peak streamed, 1.7 GB

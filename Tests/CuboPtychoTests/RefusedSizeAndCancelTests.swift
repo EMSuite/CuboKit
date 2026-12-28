@@ -85,19 +85,23 @@ private final class Log: @unchecked Sendable {
     @Test func mixedstate() throws {
         let s = try start()
         let probes = try MixedstatePtychography.initialProbes(from: s.probe, count: 2, seed: 0)
-        try check("mixed state", minimumQuestions: 15) {
-            try MixedstatePtychography.reconstruct(amplitudes: s.amplitudes, positions: positions, object: s.object, probes: probes, iterations: 3,
-                                                   isCancelled: $0, progress: $1).errors
+        try PositionBatches.$fixedSizes.withValue(.init(batch: 2, workers: 2)) {      // three batches per iteration
+            try check("mixed state", minimumQuestions: 9) {
+                try MixedstatePtychography.reconstruct(amplitudes: s.amplitudes, positions: positions, object: s.object, probes: probes, iterations: 3,
+                                                       isCancelled: $0, progress: $1).errors
+            }
         }
     }
 
     @Test func multislice() throws {
         let s = try start()
         let slices = try PtychographyStack([s.object, s.object])
-        try check("multislice", minimumQuestions: 15) {
-            try MultislicePtychography.reconstruct(amplitudes: s.amplitudes, positions: positions, object: slices, probe: s.probe, sliceThicknesses: [20],
-                                                   wavelength: 0.02, rowSampling: 0.5, columnSampling: 0.5, iterations: 3,
-                                                   isCancelled: $0, progress: $1).errors
+        try PositionBatches.$fixedSizes.withValue(.init(batch: 2, workers: 2)) {
+            try check("multislice", minimumQuestions: 9) {
+                try MultislicePtychography.reconstruct(amplitudes: s.amplitudes, positions: positions, object: slices, probe: s.probe, sliceThicknesses: [20],
+                                                       wavelength: 0.02, rowSampling: 0.5, columnSampling: 0.5, iterations: 3,
+                                                       isCancelled: $0, progress: $1).errors
+            }
         }
     }
 
