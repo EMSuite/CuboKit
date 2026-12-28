@@ -11,7 +11,7 @@ is a separate call, so a field measured by another method can enter at any of th
    scan and detector, and whether the components are transposed. By default it minimises the curl of the field over
    angles from -89 to 89 degrees in steps of 1. The result carries the corrected field. The scan needs at least three
    positions in each direction.
-3. ``DPC/reconstruct(_:scanSampling:paddingFactor:maxIterations:stepSize:stoppingCriterion:backtrack:)`` runs
+3. ``DPC/reconstruct(_:scanSampling:paddingFactor:maxIterations:stepSize:stoppingCriterion:backtrack:isCancelled:progress:)`` runs
    py4DSTEM's iterative reconstruction on the corrected field. It returns the phase on the scan grid and the error of
    each accepted iteration.
 

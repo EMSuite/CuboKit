@@ -74,7 +74,7 @@ public struct PtychographyAmplitudes: Sendable {
     public var errorNormalization: PtychographyErrorNormalization { .meanIntensity(meanIntensity) }
 }
 
-/// Options of ``PtychographyPreparation/prepare(source:origins:geometry:objectSamplingRow:objectSamplingColumn:wavelength:semiangle:options:)``.
+/// Options of ``PtychographyPreparation/prepare(source:origins:geometry:objectSamplingRow:objectSamplingColumn:wavelength:semiangle:options:progress:isCancelled:)``.
 public struct PtychographyPreparationOptions: Sendable {
     /// Pattern shift interpolation.
     public var shift: PtychographyShift

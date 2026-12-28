@@ -98,9 +98,9 @@ let braggPeaks = try BraggDisks.detect(DetectorImage(detectorRows: 48, detectorC
                                        kernel: braggKernel, options: braggOptions)
 check("BraggDisks.detect", braggPeaks.count == 2 && abs(braggPeaks[0].row - 24.3) < 0.2 && abs(braggPeaks[0].column - 23.6) < 0.2
       && abs(braggPeaks[1].row - 10) < 0.2 && braggPeaks[0].intensity > braggPeaks[1].intensity)
-check("BraggDiskOptions variants", BraggDiskOptions.mac4DSTEM.nonFinitePixels == .neighbourMedian
+try check("BraggDiskOptions variants", BraggDiskOptions.mac4DSTEM.nonFinitePixels == .neighbourMedian
       && BraggDiskOptions.detectorAdapted(detectorRows: 64, detectorColumns: 64).edgeBoundary == 2
-      && ProbeRingHint.outerEdge(of: try DetectorImage(detectorRows: 8, detectorColumns: 8, values: [Double](repeating: 0, count: 64), path: .cpu)) == nil)
+      && ProbeRingHint.outerEdge(of: DetectorImage(detectorRows: 8, detectorColumns: 8, values: [Double](repeating: 0, count: 64), path: .cpu)) == nil)
 do {
     var bad = BraggDiskOptions()
     bad.upsampleFactor = 2
@@ -144,8 +144,8 @@ do {
     check("BraggDetector.detect(UnsafeBufferPointer<Float>)", detectedFloat == viaFloat.peaks)
     var filled: [Double] = [1, 2, 3, .nan, 5, 6, 7, 8, 9]
     var filledFloat: [Float] = [1, 2, 3, .infinity, 5, 6, 7, 8, 9]
-    check("try BraggDetector.fillNonFinite(Double)", BraggDetector.fillNonFinite(&filled, rows: 3, columns: 3) == 1 && filled[3] == 5)
-    check("try BraggDetector.fillNonFinite(Float)", BraggDetector.fillNonFinite(&filledFloat, rows: 3, columns: 3) == 1 && filledFloat[3] == 5)
+    try check("BraggDetector.fillNonFinite(Double)", BraggDetector.fillNonFinite(&filled, rows: 3, columns: 3) == 1 && filled[3] == 5)
+    try check("BraggDetector.fillNonFinite(Float)", BraggDetector.fillNonFinite(&filledFloat, rows: 3, columns: 3) == 1 && filledFloat[3] == 5)
     var mapOptions = BraggDiskOptions()
     mapOptions.correlationSigma = 0; mapOptions.subpixel = .pixel; mapOptions.edgeBoundary = 1; mapOptions.minimumPeakSpacing = 0
     var map = [Double](repeating: 0, count: 100); map[55] = 3; map[22] = 1
@@ -192,9 +192,9 @@ do {
     var basisOptions = StrainBasisOptions()
     basisOptions.subpixel = .parabolic
     let chosen = try StrainMapping.chooseBasisVectors(histogram: histogram, options: basisOptions)
-    check("StrainMapping scan-level", map.valid.allSatisfy { $0 } && map.exx.allSatisfy { abs($0) < 1e-12 } && histogram.rows == 32
+    try check("StrainMapping scan-level", map.valid.allSatisfy { $0 } && map.exx.allSatisfy { abs($0) < 1e-12 } && histogram.rows == 32
           && chosen.directions.count == chosen.maxima.count && BraggDiskOptions().tieOrder == .rasterOrder
-          && (StrainMapping.centredPeaks(try BraggVectors(scanRows: 1, scanColumns: 1, peaks: [[]]), origin: LatticeVector(row: 0, column: 0)).count == 1))
+          && (StrainMapping.centredPeaks(BraggVectors(scanRows: 1, scanColumns: 1, peaks: [[]]), origin: LatticeVector(row: 0, column: 0)).count == 1))
 } catch {
     check("StrainMapping scan-level", false)
 }
@@ -507,7 +507,7 @@ do {
     try replacer.apply(to: &hpPlanned)
     let hpWant = try HotPixelFilter.replacing(hpFrame, rows: 4, columns: 5, mask: hpMask)
     var hpPadded = [Float(-1)] + hpFrame
-    hpPadded.withUnsafeMutableBufferPointer { try replacer.apply(to: $0, base: 1) }
+    try hpPadded.withUnsafeMutableBufferPointer { try replacer.apply(to: $0, base: 1) }
     check("HotPixelFilter.Replacer equals replacing", hpPlanned == hpWant && Array(hpPadded.dropFirst()) == hpWant
           && hpPadded[0] == -1 && replacer.rows == 4 && replacer.columns == 5)
     do { _ = try HotPixelFilter.Replacer(rows: 2, columns: 2, mask: [true]); check("HotPixelFilter.Replacer mask size", false) }

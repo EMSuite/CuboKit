@@ -35,4 +35,5 @@ Float32 accumulation and combines the tiles in Double. Nothing chooses a path fo
 when the caller asks for `.metal`, and the result says which path ran. Metal virtual images and mean patterns agree with
 the CPU path to a relative 1e-5, a tolerance fixed before the code was written. The maximum pattern is bit for bit on
 both paths. The median, the selected patterns and the origins run on the CPU only. A `.metal` request on a machine without a Metal
-device throws; ``VirtualDiffraction/metalIsAvailable`` says in advance.
+device throws; ``VirtualDiffraction/metalIsAvailable`` says in advance. The kernels are compiled on the first `.metal` pass;
+``VirtualDiffraction/prepareMetal()`` does it earlier, off the caller's thread.

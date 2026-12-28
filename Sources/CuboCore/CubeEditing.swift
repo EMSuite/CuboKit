@@ -177,7 +177,7 @@ public enum CubeEditing {
 
     // MARK: detector
 
-    /// How ``padDetector(of:_:calibration:)`` is told its size.
+    /// How ``padDetector(of:_:calibration:isCancelled:progress:)`` is told its size.
     public enum PadSpecification: Sendable, Equatable {
         /// py4DSTEM `pad_factor`: each side gets `round(extent * (factor - 1) / 2)` pixels (NumPy rounds half to even). A factor
         /// below 1 throws.
@@ -234,7 +234,7 @@ public enum CubeEditing {
         }
     }
 
-    /// How ``resampleDetector(of:_:conserveSums:calibration:)`` is told its size.
+    /// How ``resampleDetector(of:_:conserveSums:calibration:isCancelled:progress:)`` is told its size.
     public enum ResampleSpecification: Sendable, Equatable {
         /// py4DSTEM `resampling_factor`; the output is `round(extent * factor)` (half to even).
         case factor(rows: Double, columns: Double)

@@ -233,8 +233,8 @@ public enum BraggDisks {
     /// `find_Bragg_disks(datacube, template)`: every scan position of `source`, a scan tile at a time, the patterns of a tile
     /// on every core. Patterns are read as Float32 and, for `.double`, widened to Double; `.single` uses them as they are, one
     /// scratch per concurrent worker. Throws `CancellationError` if the task is cancelled
-    /// between tiles, and the first failing pattern's own error (a
-    /// `CuboBraggError.nonFiniteRefinement`, say) after the tile holding it.
+    /// between tiles, and the first failing pattern's own error (`CuboBraggError.nonFiniteRefinement`, say) after the tile
+    /// holding it.
     public static func detectAll(in source: some CubeSource, kernel: DetectorImage,
                                  options: BraggDiskOptions = BraggDiskOptions(),
                                  tiling: ScanTiling = .automatic) async throws -> BraggVectors {
@@ -244,7 +244,8 @@ public enum BraggDisks {
 
     /// The whole-cube pass with the failure accounting a progress-reporting caller needs. As `detectAll(in:kernel:options:tiling:)`
     /// (same peaks, bit for bit, for every pattern that detects), plus:
-    /// - `failurePolicy`: `.throwOnFirst` throws the first failing pattern's own error after the tile holding it; `.recordEmpty` gives a failing pattern an empty peak list, lists its scan-order index in
+    /// - `failurePolicy`: `.throwOnFirst` throws the first failing pattern's own error after the tile holding it;
+    ///   `.recordEmpty` gives a failing pattern an empty peak list, lists its scan-order index in
     ///   `BraggScanResult.failedPositions` and keeps going.
     /// - `isCancelled`: polled before each tile; when it returns true the pass throws `CancellationError` (as does a cancelled task).
     /// - `progress`: called after each tile with the fraction of scan positions done, in (0, 1], non-decreasing, 1 after the last tile.
@@ -259,7 +260,8 @@ public enum BraggDisks {
                        isCancelled: isCancelled, progress: progress, forcedFailures: [:])
     }
 
-    /// The pass behind both entries. `forcedFailures` (by scan-order index) makes those patterns fail with that error, so tests can exercise the failure accounting; the public entries pass none.
+    /// The pass behind both entries. `forcedFailures` (by scan-order index) makes those patterns fail with that error, so tests can
+    /// exercise the failure accounting; the public entries pass none.
     static func scan(in source: some CubeSource, kernel: DetectorImage, options: BraggDiskOptions, tiling: ScanTiling,
                      failurePolicy: BraggFailurePolicy, isCancelled: @Sendable () -> Bool,
                      progress: @Sendable (Double) -> Void, forcedFailures: [Int: CuboBraggError]) async throws -> BraggScanResult {

@@ -203,7 +203,7 @@ CuboKit has no stateful `Calibration` object yet; its measurements return plain 
 | `DPC.preprocess(padding_factor)` | `DPC.reconstruct(paddingFactor:)` | present | useful | none upstream (`test/` holds no phase test); np.allclose defaults |
 | the rotation search curves (`plot_rotation` data) | `RotationSolution.curve`, `curveTransposed` | present (the plot itself n/a) | useful | none upstream (`test/` holds no phase test); np.allclose defaults |
 | `DPC.preprocess(vectorized_com_calculation, plot_*, device, clear_fft_cache)` | — | not planned (Python memory strategy, plotting, CuPy) | not planned: Python memory strategy, plotting, CuPy | — |
-| `DPC.reconstruct(max_iter, step_size, stopping_criterion, backtrack)` | `DPC.reconstruct(maxIterations:stepSize:stoppingCriterion:backtrack:)` | present (CPU, Double) | useful | none upstream (`test/` holds no phase test); np.allclose defaults |
+| `DPC.reconstruct(max_iter, step_size, stopping_criterion, backtrack)` | `DPC.reconstruct(maxIterations:stepSize:stoppingCriterion:backtrack:isCancelled:progress:)` | present (CPU, Double) | useful | none upstream (`test/` holds no phase test); np.allclose defaults |
 | `DPC.reconstruct(gaussian_filter_sigma, gaussian_filter)` | — | missing (planned: DPC filters, later) | useful | none upstream (`test/` holds no phase test); np.allclose defaults |
 | `DPC.reconstruct(q_lowpass, q_highpass, butterworth_order, butterworth_filter)` | — | missing (planned: DPC filters, later) | useful | none upstream (`test/` holds no phase test); np.allclose defaults |
 | `DPC.reconstruct(store_iterations=True)` | `DPCReconstruction.errors`, `accepted` | partial: the error history is kept; the per-iteration objects are not | useful | none upstream (`test/` holds no phase test); np.allclose defaults |
@@ -502,6 +502,11 @@ parked for later. Speed against py4DSTEM is in `docs/benchmarks.md`.
   by vDSP's Double FFT; a vectorised Bluestein on vDSP's DFT measured 1.1x and was not kept. Float32 callers use
   `ParallaxFourierShifter.shiftedSingle` and single-slice ptychography `.single`, which take every size. The hot-pixel mean
   stays Float32 on purpose (`HotPixelFilter`).
+- **Sizes and numbers that cannot be used are refused.** A map that does not match its extents, a product of extents past `Int`, a
+  result larger than half of the physical memory, or a coordinate past what `Int` holds throws a typed error where the kit used
+  to stop the program. NumPy raises in the same places. No result of a call that worked before changes, with one exception:
+- **Iterated-window origin:** a window whose Float32 sums overflow gives `NaN` for that position, on both paths, where the CPU
+  path used to stop the program. Not reachable with detector counts.
 - **`Calibration` follows py4DSTEM:** binning, thinning, padding and resampling change the pixel sizes but not the origin (in
   detector pixels), so an origin measured before `bin_Q(2)` is wrong afterwards. A caller that stores the origin rescales it.
 - **`ResidentCube`** holds the stored element type of a `StoredCubeSource` (types of at most four bytes; a non-Float32 cube is converted per tile into one staging buffer for Metal, bit-identical to the Float32 path) and is capped at half of the physical memory and needs the cube in one Metal buffer

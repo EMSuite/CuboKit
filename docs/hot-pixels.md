@@ -1,7 +1,7 @@
 # Hot-pixel filtering
 
 `HotPixelFilter` ports py4DSTEM 0.14.19 (f050d207) `DataCube.filter_hot_pixels` on Float32 input cubes.
-No export, tiling, progress, settings or provenance is ported.
+No export, tiling, settings or provenance is ported. `filter` takes `isCancelled:` and `progress:`, asked and told while it runs.
 
 The classification window contains 21 pixels: 3×3 and the four three-pixel arms
 at distance two, excluding 5×5 corners. It wraps at detector edges and includes
@@ -42,7 +42,8 @@ indices of every masked pixel (flat arrays, row-major target order). `apply(to:b
 then replaces the masked pixels of one frame in place on an `UnsafeMutableBufferPointer<Float>`
 (or an `inout [Float]`), with a stack-allocated 9-sample window and an insertion sort, so
 nothing is allocated per frame. `filter` uses it for every scan position; `replacing`
-keeps its copy-and-validate contract and uses the same allocation-free loop.
+keeps its copy-and-validate contract and uses the same allocation-free loop. A `base` or a buffer the frame does not fit in
+throws instead of writing outside it.
 Results are bit-identical to the previous implementation (the existing py4DSTEM pins stay
 exact, and a test compares `Replacer` and `replacing` with a verbatim copy of the old
 loop on random masks, including -0 samples and a frame at an offset in a larger buffer).
