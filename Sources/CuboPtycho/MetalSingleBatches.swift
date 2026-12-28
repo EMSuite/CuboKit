@@ -1,6 +1,7 @@
 //
 //  MetalSingleBatches.swift
-//  The transforms of the Float32 single-slice engine on the GPU. A batch of positions goes through one command buffer:
+//  The transforms of the Float32 single-slice engine on the GPU. A batch of positions goes through one
+//  `MPSCommandBuffer`:
 //
 //    ramp      the probe's spectrum times the phase ramp of the position's fraction of a pixel
 //    inverse   the shifted probe
@@ -9,9 +10,9 @@
 //    project   the measured amplitude in place of the far field's, minus the far field; the residual of every row
 //    inverse   the difference wave
 //
-//  The transforms are MPSGraph's, the rest kernels compiled from the source below in Metal's safe math mode with its precise functions. The CPU adds a finished
-//  batch to the sums, in scan order as the CPU engine does, while the GPU works on the next one: adding on the GPU would need atomic
-//  operations, whose order, and with it the last digits, changes from run to run.
+//  The transforms are MPSGraph's, the rest kernels compiled from the source below in Metal's safe math mode with its
+//  precise functions. The CPU adds a finished batch to the sums, in scan order as the CPU engine does, while the GPU works on the next
+//  one: adding on the GPU would need atomic operations, whose order, and with it the last digits, changes from run to run.
 //
 
 #if canImport(MetalPerformanceShadersGraph)
@@ -207,11 +208,11 @@ final class MetalSingleBatches: SingleBatches {
 
     func add(_ range: Range<Int>, amplitudes: UnsafePointer<Float>, object: (re: OwnedBuffer<Float>, im: OwnedBuffer<Float>),
              to sums: UpdateSums<Float>, errors: OwnedBuffer<Float>, check: () throws -> Void) throws {
-        typealias Work = (positions: Range<Int>, set: Buffers, commands: [any MTLCommandBuffer])
+        typealias Work = (positions: Range<Int>, set: Buffers, commands: MPSCommandBuffer, parts: [any MTLCommandBuffer])
         var running: Work?
-        defer { running?.commands.forEach { $0.waitUntilCompleted() } }      // an error leaves no batch behind that still writes
+        defer { running?.parts.forEach { $0.waitUntilCompleted() } }      // an error leaves no committed batch that still writes
         func finish(_ work: Work) throws {
-            for commands in work.commands {
+            for commands in work.parts {
                 commands.waitUntilCompleted()
                 if let error = commands.error { throw CuboVirtualError.metal(error.localizedDescription) }
                 guard commands.status == .completed else {
@@ -230,7 +231,7 @@ final class MetalSingleBatches: SingleBatches {
                 let parts = try encode(set, commands)
                 commands.commit()
                 let previous = running
-                running = (batch, set, parts)
+                running = (batch, set, commands, parts)
                 if let previous { try finish(previous) }
             }
             first = batch.upperBound; turn += 1
@@ -259,7 +260,8 @@ final class MetalSingleBatches: SingleBatches {
     }
 
     /// Encodes a batch and returns the command buffers it went into, in order. MPSGraph may commit what is encoded so far and go on in a
-    /// new buffer; `commands` then speaks for the last one only, and a failure of an earlier one would pass unseen.
+    /// new buffer; `commands` then speaks for the last one only, and a failure of an earlier one would pass unseen. Two commits within
+    /// one transform would hide the buffer between them: nothing in MPSGraph shows that one.
     private func encode(_ set: Buffers, _ commands: MPSCommandBuffer) throws -> [any MTLCommandBuffer] {
         var parts = [commands.rootCommandBuffer]
         func transform(_ executable: MPSGraphExecutable, _ input: MPSGraphTensorData, _ output: MPSGraphTensorData) {

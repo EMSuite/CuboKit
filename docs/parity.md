@@ -512,13 +512,13 @@ parked for later. Speed against py4DSTEM is in `docs/benchmarks.md`.
 - **Single-slice ptychography on Metal.** `reconstructSingle(path: .metal)` runs the transforms, the exit wave and the projection on the
   GPU in Float32, for every detector size; the CPU adds the positions up in scan order. It is held to the Double path at the Float32
   tolerances of the CPU path: object 1e-4 and probe 1e-5 absolute, errors 1e-5 relative (1e-4 at fractional positions). MPSGraph's
-  Fourier transform is up to about four times less exact than vDSP's in Float32 (root mean square 2e-7 to 1.2e-6 of the pattern's,
+  Fourier transform is up to about four times less exact than vDSP's in Float32 (root mean square 1e-7 to 1.2e-6 of the pattern's,
   measured on 13 x 26 to 512 x 512). The same input gives the same bits on one machine; another batch size or another GPU may change
   the last digits, as the CPU path's do not. The CPU stays the default.
-- **Ptychography in Float32 from an object of ones.** The tolerances above hold as long as the far fields do not vanish. On the usual start,
+- **Ptychography in Float32 from an object of ones.** The tolerances above hold as long as no far field vanishes up to rounding. On the usual start,
   a probe with an aperture on an object of ones, the far field outside the aperture is rounding noise, and the projection gives the
   measured amplitude there a phase that is noise too, on every path, the Double one included. The reconstructions then go different
-  ways. On 64 positions of a weak phase object (64 x 64 pixels, Linux) the Float32 CPU path and the Double path differ by up to 0.02 in the
+  ways. On 64 positions of a weak phase object (64 x 64 pixels, Linux) the Float32 CPU path and the Double path differ by up to 0.024 in the
   object after one iteration and 0.06 after twenty, by up to 6e-3 in the probe, and by less than 1 % in the error. The Metal path is
   expected to differ about as much (on a stand-in for its transform: 0.06, 6e-3 and 3 %); none of the three is the right one.
   `PtychoSingleBench` prints these numbers.

@@ -4,7 +4,7 @@ import CuboVirtual
 import Foundation
 
 /// The arithmetic of a ptychographic engine: `double` is the kit's reference path; `single` runs the heavy loops in Float32
-/// (vDSP's Float DFT, half the memory) and agrees with `double` (object 1e-4, probe 1e-5) as long as the far fields do not vanish;
+/// (vDSP's Float DFT, half the memory) and agrees with `double` (object 1e-4, probe 1e-5) as long as no far field vanishes up to rounding;
 /// `SingleslicePtychography.reconstructSingle` says what happens where one does.
 public enum PtychographyPrecision: Sendable, Equatable {
     case double
@@ -28,7 +28,7 @@ extension SingleslicePtychography {
     /// repeats to the bit on one machine and version of the system; unlike on the CPU, another batch size may change the last digits.
     /// It throws `CuboVirtualError.noMetalDevice` or `.metal` where it cannot run and never falls back to the CPU.
     ///
-    /// Both Float32 paths agree with the Double path (object 1e-4, probe 1e-5) as long as the far fields do not vanish. Where one does, as
+    /// Both Float32 paths agree with the Double path (object 1e-4, probe 1e-5) as long as no far field vanishes up to rounding. Where one does, as
     /// outside the aperture on a starting object of ones, its phase is rounding noise on every path, the Double one included: the
     /// reconstructions then go different ways, and their objects and error curves differ visibly (`docs/parity.md` has numbers).
     public static func reconstructSingle(
@@ -68,7 +68,8 @@ extension SingleslicePtychography {
 
     /// The same reconstruction from a ``PtychographyAmplitudeStream``, whose amplitudes are held as Float32 or, when they do not
     /// fit in memory, made again from the cube a tile at a time in every iteration. On the CPU the result is bit identical to that of the
-    /// amplitudes in one array, whatever the tiling; on Metal another tiling may change the last digits. `positions` are in the stream's order, row-major over the scan.
+    /// amplitudes in one array, whatever the tiling; on Metal another tiling may change the last digits.
+    /// `positions` are in the stream's order, row-major over the scan.
     ///
     /// The pass runs off the caller's actor. `isCancelled` is asked before each tile and each batch of positions and throws
     /// `CancellationError`, as does a cancelled task; `progress` receives `(completedIterations, iterations)` after each iteration.
