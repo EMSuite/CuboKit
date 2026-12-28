@@ -71,7 +71,10 @@ public enum ParallaxReconstruction: Sendable {
     /// The bin schedule `reconstruct` would run for these detector pixels.
     public static func binSchedule(detectorIndices: [[Int]],
         options: ParallaxReconstructionOptions = .init()) throws -> [Double] {
-        guard !detectorIndices.isEmpty, detectorIndices.allSatisfy({ $0.count == 2 }),
+        let index = -(1 << 30)...(1 << 30)          // squares and differences of indices stay within Int
+        guard !detectorIndices.isEmpty,
+              detectorIndices.allSatisfy({ $0.count == 2 && index.contains($0[0]) && index.contains($0[1]) }),
+              options.numIterAtMinBin <= 1 << 20,
               options.minAlignmentBin >= 1, (options.maxAlignmentBin ?? 1) >= 1 else { throw ParallaxError.invalidInput }
         let rowValues = detectorIndices.map { $0[0] }, columnValues = detectorIndices.map { $0[1] }
         let diameter = max(rowValues.max()! - rowValues.min()!, columnValues.max()! - columnValues.min()!) + 1
@@ -190,8 +193,10 @@ public enum ParallaxReconstruction: Sendable {
             }
 
             // Centre the shifts by an integer roll.
-            let rowRoll = Int(median(shifts.map(\.row)).rounded(.toNearestOrEven))
-            let columnRoll = Int(median(shifts.map(\.column)).rounded(.toNearestOrEven))
+            guard let rowRoll = checkedInt(median(shifts.map(\.row)).rounded(.toNearestOrEven)),
+                  let columnRoll = checkedInt(median(shifts.map(\.column)).rounded(.toNearestOrEven)) else {
+                throw ParallaxError.nonfiniteValues
+            }
             shifts = shifts.map { ParallaxShift(row: $0.row - Double(rowRoll), column: $0.column - Double(columnRoll)) }
             if rowRoll != 0 || columnRoll != 0 {
                 for i in 0..<n {

@@ -35,10 +35,12 @@ public struct BraggOriginMeasurement: Sendable, Equatable {
     /// The score method used (the default resolved).
     public let score: BraggOriginScore
 
+    /// Throws `CuboBraggError.shapeMismatch` unless each array holds `scanRows * scanColumns` entries.
     public init(scanRows: Int, scanColumns: Int, row: [Double], column: [Double], found: [Bool],
-                guess: BraggDetectorCenter, score: BraggOriginScore) {
-        precondition(row.count == scanRows * scanColumns && column.count == row.count && found.count == row.count,
-                     "BraggOriginMeasurement: arrays do not match \(scanRows) × \(scanColumns)")
+                guess: BraggDetectorCenter, score: BraggOriginScore) throws {
+        guard fills(row.count, rows: scanRows, columns: scanColumns), column.count == row.count, found.count == row.count else {
+            throw CuboBraggError.shapeMismatch("\(row.count) rows, \(column.count) columns and \(found.count) found marks for a \(scanRows) × \(scanColumns) scan")
+        }
         self.scanRows = scanRows
         self.scanColumns = scanColumns
         self.row = row
@@ -100,7 +102,7 @@ public enum BraggOrigin {
             }
             guess = centerGuess
         } else {
-            let map = rawHistogram(vectors, rows: detectorRows, columns: detectorColumns)
+            let map = try rawHistogram(vectors, rows: detectorRows, columns: detectorColumns)
             let smooth = try GaussianFilter(sigma: 10).apply(map, rows: detectorRows, columns: detectorColumns, edge: .reflect)
             var best = 0
             for i in smooth.indices where smooth[i] > smooth[best] { best = i }
@@ -131,8 +133,8 @@ public enum BraggOrigin {
             column[k] = list[best].column
             found[k] = true
         }
-        return BraggOriginMeasurement(scanRows: vectors.scanRows, scanColumns: vectors.scanColumns, row: row, column: column,
-                                      found: found, guess: guess, score: method)
+        return try BraggOriginMeasurement(scanRows: vectors.scanRows, scanColumns: vectors.scanColumns, row: row, column: column,
+                                          found: found, guess: guess, score: method)
     }
 
     /// py4DSTEM's `BraggVectors.fit_origin(fitfunction, robust, robust_steps, robust_thresh)` with its default
@@ -191,7 +193,7 @@ public enum BraggOrigin {
             throw CuboBraggError.shapeMismatch("the detector must be at least 1 × 1 (\(detectorRows) × \(detectorColumns))")
         }
         if let candidates, candidates < 1 { throw CuboBraggError.invalidOption("at least one candidate (\(candidates))") }
-        let counted = BraggVectors(scanRows: vectors.scanRows, scanColumns: vectors.scanColumns,
+        let counted = BraggVectors(uncheckedRows: vectors.scanRows, columns: vectors.scanColumns,
                                    peaks: vectors.peaks.map { $0.map { BraggPeak(row: $0.row, column: $0.column, intensity: 1) } })
         let rows = detectorRows, columns = detectorColumns
         let map = try GaussianFilter(sigma: 1).apply(rawHistogram(counted, rows: rows, columns: columns), rows: rows,
@@ -245,9 +247,11 @@ public enum BraggOrigin {
 
     /// py4DSTEM's `BraggVectors.histogram(mode="raw", sampling=1)`: every peak's intensity shared bilinearly between the four
     /// cells around it (floor and ceil of each coordinate); a peak with a neighbour outside the grid is dropped. The four
-    /// `np.bincount` sums are added cell by cell, as upstream.
-    public static func rawHistogram(_ vectors: BraggVectors, rows: Int, columns: Int) -> [Double] {
-        let size = rows * columns
+    /// `np.bincount` sums are added cell by cell, as upstream. Throws `CuboError.invalidShape` for an empty grid and
+    /// `MemoryCapExceeded` for one that would not fit in memory.
+    public static func rawHistogram(_ vectors: BraggVectors, rows: Int, columns: Int) throws -> [Double] {
+        let size = try checkedMapCount("A Bragg vector map", rows: rows, columns: columns,
+                                       elementBytes: 4 * MemoryLayout<Double>.stride)
         var b00 = [Double](repeating: 0, count: size), b01 = b00, b10 = b00, b11 = b00
         for list in vectors.peaks {
             for p in list {

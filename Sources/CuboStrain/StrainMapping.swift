@@ -11,6 +11,7 @@
 //
 
 import CuboBragg
+import CuboCore
 import Foundation
 
 /// One Bragg peak of one scan position, in detector pixels relative to the diffraction origin (centred and calibrated).
@@ -44,8 +45,11 @@ public struct BraggVectorHistogram: Sendable, Equatable {
     /// Grid cells per detector pixel.
     public let sampling: Double
     /// A map from values computed elsewhere (`rows * columns` of them), for ``StrainMapping/chooseBasisVectors(histogram:options:)``.
-    public init(rows: Int, columns: Int, values: [Double], origin: LatticeVector, sampling: Double = 1) {
-        precondition(rows > 0 && columns > 0 && values.count == rows * columns, "BraggVectorHistogram: \(values.count) values for \(rows) × \(columns)")
+    /// Throws ``StrainMappingError/invalidInput(_:)`` for an empty grid or a number of values that does not fill it.
+    public init(rows: Int, columns: Int, values: [Double], origin: LatticeVector, sampling: Double = 1) throws {
+        guard rows > 0, columns > 0, fills(values.count, rows: rows, columns: columns) else {
+            throw StrainMappingError.invalidInput("\(values.count) values for a \(rows) × \(columns) Bragg vector map")
+        }
         self.rows = rows; self.columns = columns; self.values = values; self.origin = origin; self.sampling = sampling
     }
 }
@@ -264,12 +268,13 @@ public enum StrainMapping {
                 throw bad("the scan weights must be finite, \(n) of them")
             }
         }
-        let gridRows = Int((Double(detectorRows) * sampling).rounded(.toNearestOrEven))
-        let gridColumns = Int((Double(detectorColumns) * sampling).rounded(.toNearestOrEven))
-        guard gridRows > 0, gridColumns > 0, gridRows <= 1 << 15, gridColumns <= 1 << 15 else {
-            throw bad("the histogram grid \(gridRows) × \(gridColumns) is empty or larger than 32768 on a side")
+        guard let gridRows = checkedInt((Double(detectorRows) * sampling).rounded(.toNearestOrEven)),
+              let gridColumns = checkedInt((Double(detectorColumns) * sampling).rounded(.toNearestOrEven)),
+              gridRows > 0, gridColumns > 0, gridRows <= 1 << 15, gridColumns <= 1 << 15 else {
+            throw bad("a histogram grid of \(detectorRows) × \(detectorColumns) pixels at sampling \(sampling) is empty or larger than 32768 on a side")
         }
-        let size = gridRows * gridColumns
+        let size = try checkedMapCount("A Bragg vector map", rows: gridRows, columns: gridColumns,
+                                       elementBytes: 5 * MemoryLayout<Double>.stride)
         var b00 = [Double](repeating: 0, count: size), b01 = b00, b10 = b00, b11 = b00
         var gate = ProgressGate(total: n, from: 0, to: 1, progress)
         for position in 0..<n {
@@ -296,8 +301,8 @@ public enum StrainMapping {
         gate.done(n)
         var values = [Double](repeating: 0, count: size)
         for i in 0..<size { values[i] = b00[i] + b01[i] + b10[i] + b11[i] }
-        return BraggVectorHistogram(rows: gridRows, columns: gridColumns, values: values,
-                                    origin: .init(row: sampling * origin.row, column: sampling * origin.column), sampling: sampling)
+        return try BraggVectorHistogram(rows: gridRows, columns: gridColumns, values: values,
+                                        origin: .init(row: sampling * origin.row, column: sampling * origin.column), sampling: sampling)
     }
 
     /// py4DSTEM's `StrainMap.choose_basis_vectors` (without the figure): the maxima of the Bragg vector map by

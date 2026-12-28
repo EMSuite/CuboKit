@@ -205,8 +205,8 @@ extension OriginMeasurement {
             if diskSeed, path == .metal {
                 throw CuboVirtualError.unsupportedOnMetal("The brightest-disk seed of the iterated-window origin")
             }
-            guard minimumMargin >= 0, minimumMargin.isFinite else {
-                throw CuboVirtualError.invalidInput("the minimum margin must be finite and not negative (got \(minimumMargin))")
+            guard minimumMargin >= 0, minimumMargin < 1e6 else {   // as the radius: beyond any detector, and Float32 would overflow
+                throw CuboVirtualError.invalidInput("the minimum margin must be from 0 to below 10⁶ pixels (got \(minimumMargin))")
             }
             let shape = source.shape
             let qy = shape.detectorRows, qx = shape.detectorColumns, n = shape.detectorCount
@@ -246,7 +246,7 @@ extension OriginMeasurement {
     static func sensitivitySampleIndices(total: Int, limit: Int, patternBytes: Int, budgetBytes: Int) -> [Int] {
         guard total > 0, limit > 0 else { return [] }
         let byBytes = patternBytes > 0 ? max(1, budgetBytes / patternBytes) : limit
-        let bound = Swift.min(limit, byBytes)
+        let bound = Swift.min(limit, byBytes, total)
         let step = (total + bound - 1) / bound
         return Array(stride(from: 0, to: total, by: step))
     }

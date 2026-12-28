@@ -36,7 +36,7 @@ extension ParallaxSubpixel {
                 let position = row * columns + column
                 var score: Float = 0
                 for b in stack.indices {
-                    let sampled = bilinear(image, rows: outRows, columns: outColumns,
+                    let sampled = try bilinear(image, rows: outRows, columns: outColumns,
                         row: (Float(row) + dr[position] + totalShifts[b].row) * factor,
                         column: (Float(column) + dc[position] + totalShifts[b].column) * factor)
                     score += abs(sampled - stack[b][position])
@@ -107,7 +107,8 @@ extension ParallaxSubpixel {
             scores: history.map(Double.init), image: kde)
     }
 
-    private static func bilinear(_ image: [Float], rows: Int, columns: Int, row: Float, column: Float) -> Float {
+    private static func bilinear(_ image: [Float], rows: Int, columns: Int, row: Float, column: Float) throws -> Float {
+        guard abs(row) < Float(gridLimit), abs(column) < Float(gridLimit) else { throw ParallaxError.invalidInput }   // NaN too
         func wrap(_ value: Int, _ count: Int) -> Int { let r = value % count; return r >= 0 ? r : r + count }
         let rowFloor = Int(floor(row)), columnFloor = Int(floor(column))
         let rowFraction = row - Float(rowFloor), columnFraction = column - Float(columnFloor)

@@ -120,6 +120,8 @@ public enum BraggMaxima {
                 found[k].row = refined.row
                 found[k].column = refined.column
             }
+        } catch let error as MemoryCapExceeded {
+            throw error
         } catch {
             throw CuboBraggError.nonFiniteRefinement
         }
@@ -196,6 +198,9 @@ public enum BraggMaxima {
         guard o.correlationSigma.isFinite, o.correlationSigma >= 0 else { throw bad("correlationSigma must be finite and not negative (\(o.correlationSigma))") }
         if o.subpixel == .multicorr {
             guard o.upsampleFactor > 2 else { throw bad("upsampleFactor must be above 2 for .multicorr (\(o.upsampleFactor))") }
+            guard (try? MatrixDFTCorrelation.checkedPatchSize(upsampleFactor: o.upsampleFactor, width: 1, height: 1)) != nil else {
+                throw bad("an upsampleFactor of \(o.upsampleFactor) needs a patch that does not fit in memory")
+            }
         }
         guard o.minimumAbsoluteIntensity.isFinite, o.minimumRelativeIntensity.isFinite, o.minimumRelativeIntensity >= 0 else {
             throw bad("the intensity cuts must be finite, the relative cut not negative")

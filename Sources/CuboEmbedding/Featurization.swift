@@ -193,7 +193,7 @@ public struct Featurization: Sendable, Equatable {
         var saved = [FeatureMatrix]()
         var bestMatrix: FeatureMatrix?
         for _ in 0..<numModels {
-            if randomSeed == nil { seed = UInt32(rng.randint(5000)) }
+            if randomSeed == nil { seed = UInt32(try rng.randint(5000)) }
             var components = maxComponents
             var reconstruction = 0.0
             var counter = 0
@@ -305,7 +305,7 @@ public struct Featurization: Sendable, Equatable {
         var seed = randomSeed ?? 0
         var fits = [GaussianMixture.Fit]()
         for _ in 0..<numModels {
-            if randomSeed == nil { seed = UInt32(rng.randint(5000)) }
+            if randomSeed == nil { seed = UInt32(try rng.randint(5000)) }
             for count in components {
                 for type in covarianceTypes {
                     if isCancelled?() == true { throw CancellationError() }

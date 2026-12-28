@@ -142,10 +142,23 @@ public enum PtychographyPreparation {
     ///
     /// The amplitudes are held in Double, eight bytes per detector pixel and position; a stack larger than `maxBytes` (half
     /// the physical memory by default) throws `MemoryCapExceeded` before anything is read.
+    ///
+    /// `progress` receives the fraction of scan rows done after each tile, ending at 1; `isCancelled` is asked before each
+    /// pattern and throws `CancellationError` (as does a cancelled task). The pass runs off the caller's actor.
     public static func amplitudes(from source: some CubeSource, origins: PtychographyOrigins,
                                   shift: PtychographyShift = .cubicSpline,
                                   tiling: ScanTiling = .automatic,
-                                  maxBytes: Int = MemoryCapExceeded.defaultCap()) async throws -> PtychographyAmplitudes {
+                                  maxBytes: Int = MemoryCapExceeded.defaultCap(),
+                                  progress: (@Sendable (Double) -> Void)? = nil,
+                                  isCancelled: (@Sendable () -> Bool)? = nil) async throws -> PtychographyAmplitudes {
+        try await withInterruption(isCancelled) {
+            try await shiftedAmplitudes(source, origins, shift, tiling, maxBytes, progress)
+        }
+    }
+
+    private static func shiftedAmplitudes(_ source: some CubeSource, _ origins: PtychographyOrigins, _ shift: PtychographyShift,
+                                          _ tiling: ScanTiling, _ maxBytes: Int,
+                                          _ progress: (@Sendable (Double) -> Void)?) async throws -> PtychographyAmplitudes {
         let shape = source.shape
         let rows = shape.detectorRows, columns = shape.detectorColumns
         let scanColumns = shape.scanColumns, count = shape.scanRows * shape.scanColumns
@@ -169,6 +182,7 @@ public enum PtychographyPreparation {
         for range in try tiling.ranges(for: shape) {
             let tile = try await source.readScanTile(rows: range)
             for local in 0..<tile.positionCount {
+                try checkInterrupted()
                 let index = range.lowerBound * scanColumns + local
                 var pattern = [Double](repeating: 0, count: n)
                 for k in 0..<n {
@@ -183,6 +197,7 @@ public enum PtychographyPreparation {
                     out[index * n + k] = max(shifted[k], 0).squareRoot()
                 }
             }
+            progress?(Double(range.upperBound) / Double(shape.scanRows))
         }
         return PtychographyAmplitudes(values: out, positionCount: count, detectorRows: rows, detectorColumns: columns,
                                       meanIntensity: total / Double(count), clippedMeanIntensity: clipped / Double(count))
@@ -223,14 +238,17 @@ public enum PtychographyPreparation {
     }
 
     /// Object canvas size for `positions` (py4DSTEM `_initialize_object`): the rounded largest position plus the extent
-    /// padding, rounded again, at least the detector size; ties to even as NumPy's `round`.
+    /// padding, rounded again, at least the detector size; ties to even as NumPy's `round`. A canvas whose complex Double
+    /// samples would not fit in memory throws `MemoryCapExceeded` (a slip in a sampling makes one of a million pixels a side).
     public static func objectShape(positions: [PtychographyPosition], detectorRows: Int, detectorColumns: Int,
                                    padding: PtychographyPadding) throws -> (rows: Int, columns: Int) {
         guard let maxRow = positions.map(\.row).max(), let maxColumn = positions.map(\.column).max(),
               maxRow.isFinite, maxColumn.isFinite, abs(maxRow) < 1e6, abs(maxColumn) < 1e6 else { throw PtychographyError.invalidInput }
         let p = max((maxRow.rounded(.toNearestOrEven) + padding.extentRow).rounded(.toNearestOrEven), Double(detectorRows))
         let q = max((maxColumn.rounded(.toNearestOrEven) + padding.extentColumn).rounded(.toNearestOrEven), Double(detectorColumns))
-        return (Int(p), Int(q))
+        guard let rows = checkedInt(p), let columns = checkedInt(q) else { throw PtychographyError.invalidInput }
+        _ = try checkedMapCount("The object canvas", rows: rows, columns: columns, elementBytes: 2 * MemoryLayout<Double>.stride)
+        return (rows, columns)
     }
 
     /// Moves the positions' mean to the object centre (`center_positions_in_fov`); positions are held in Float32 as
@@ -266,13 +284,15 @@ public enum PtychographyPreparation {
 
     /// Amplitudes, positions, object canvas and probe in one call.
     /// `objectSamplingRow/Column` are Å per object pixel (see ``objectSampling(wavelength:angularSampling:size:)``);
-    /// `semiangle` is the probe aperture in milliradians.
+    /// `semiangle` is the probe aperture in milliradians. The geometry is checked before the cube is read. `progress` and
+    /// `isCancelled` are those of the pass over the cube, ``amplitudes(from:origins:shift:tiling:maxBytes:progress:isCancelled:)``.
     public static func prepare(source: some CubeSource, origins: PtychographyOrigins, geometry: PtychographyScanGeometry,
                                objectSamplingRow: Double, objectSamplingColumn: Double, wavelength: Double,
                                semiangle: Double,
-                               options: PtychographyPreparationOptions = .init()) async throws -> PreparedPtychography {
+                               options: PtychographyPreparationOptions = .init(),
+                               progress: (@Sendable (Double) -> Void)? = nil,
+                               isCancelled: (@Sendable () -> Bool)? = nil) async throws -> PreparedPtychography {
         let shape = source.shape
-        let a = try await amplitudes(from: source, origins: origins, shift: options.shift, tiling: options.tiling)
         let padding = options.padding ?? .reference(detectorRows: shape.detectorRows, detectorColumns: shape.detectorColumns)
         var positions = try scanPositions(scanRows: shape.scanRows, scanColumns: shape.scanColumns, geometry: geometry,
                                           objectSamplingRow: objectSamplingRow, objectSamplingColumn: objectSamplingColumn,
@@ -280,6 +300,8 @@ public enum PtychographyPreparation {
         let size = try objectShape(positions: positions, detectorRows: shape.detectorRows,
                                    detectorColumns: shape.detectorColumns, padding: padding)
         if options.centerPositionsInField { positions = centerPositions(positions, objectRows: size.rows, objectColumns: size.columns) }
+        let a = try await amplitudes(from: source, origins: origins, shift: options.shift, tiling: options.tiling,
+                                     progress: progress, isCancelled: isCancelled)
         let mean = options.useClippedMeanIntensity ? a.clippedMeanIntensity : a.meanIntensity
         let probe = try initialProbe(rows: shape.detectorRows, columns: shape.detectorColumns,
                                      samplingRow: objectSamplingRow, samplingColumn: objectSamplingColumn,

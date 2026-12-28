@@ -367,7 +367,7 @@ public enum GaussianMixture {
         }
         let trials = 2 + Int(log(Double(k)))
         var centres = [Int]()
-        centres.append(rng.choice(probabilities: [Double](repeating: 1.0 / Double(n), count: n)))
+        centres.append(try rng.choice(probabilities: [Double](repeating: 1.0 / Double(n), count: n)))
         var closest = distances(from: centres[0])
         var potential = closest.reduce(0, +)
         for _ in 1..<max(1, k) {

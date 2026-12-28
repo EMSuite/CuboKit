@@ -122,7 +122,7 @@ public struct BraggDetector: Sendable {
     func correlate(values input: [Double], options o: BraggDiskOptions) throws -> (Correlation, Int) {
         var v = input
         var replaced = 0
-        if o.nonFinitePixels == .neighbourMedian { replaced = Self.fillNonFinite(&v, rows: detectorRows, columns: detectorColumns) }
+        if o.nonFinitePixels == .neighbourMedian { replaced = try Self.fillNonFinite(&v, rows: detectorRows, columns: detectorColumns) }
         if o.patternSigma > 0 {
             v = try GaussianFilter(sigma: o.patternSigma).apply(v, rows: detectorRows, columns: detectorColumns, edge: .reflect)
         }
@@ -155,10 +155,12 @@ public struct BraggDetector: Sendable {
     /// mac4DSTEM's fill: every non-finite (NaN or infinite) pixel of the row-major `rows × columns` image `v` becomes the
     /// median of its finite 8-neighbours (the mean of the middle two of an even count; 0 when none is finite). Neighbours are
     /// read before any replacement, so replaced pixels never feed each other. Returns how many pixels it replaced (0 for a
-    /// finite image, which is left untouched). `v.count` must equal `rows * columns`.
+    /// finite image, which is left untouched). Throws `CuboBraggError.shapeMismatch` unless `v` holds `rows * columns` values.
     @discardableResult
-    public static func fillNonFinite(_ v: inout [Double], rows: Int, columns: Int) -> Int {
-        precondition(v.count == rows * columns, "fillNonFinite: \(v.count) values for \(rows) × \(columns)")
+    public static func fillNonFinite(_ v: inout [Double], rows: Int, columns: Int) throws -> Int {
+        guard fills(v.count, rows: rows, columns: columns) else {
+            throw CuboBraggError.shapeMismatch("\(v.count) pixels for a \(rows) × \(columns) image")
+        }
         var fills: [(Int, Double)] = []
         for r in 0..<rows {
             for c in 0..<columns where !v[r * columns + c].isFinite {
@@ -183,8 +185,10 @@ public struct BraggDetector: Sendable {
 
     /// `fillNonFinite` for a Float32 image, in Float32 arithmetic (the median of two middle values is their mean in Float).
     @discardableResult
-    public static func fillNonFinite(_ v: inout [Float], rows: Int, columns: Int) -> Int {
-        precondition(v.count == rows * columns, "fillNonFinite: \(v.count) values for \(rows) × \(columns)")
+    public static func fillNonFinite(_ v: inout [Float], rows: Int, columns: Int) throws -> Int {
+        guard fills(v.count, rows: rows, columns: columns) else {
+            throw CuboBraggError.shapeMismatch("\(v.count) pixels for a \(rows) × \(columns) image")
+        }
         guard !v.isEmpty else { return 0 }
         return v.withUnsafeMutableBufferPointer { SingleNonFinite.fill($0.baseAddress!, rows: rows, columns: columns) }
     }
@@ -229,7 +233,8 @@ public enum BraggDisks {
     /// `find_Bragg_disks(datacube, template)`: every scan position of `source`, a scan tile at a time, the patterns of a tile
     /// on every core. Patterns are read as Float32 and, for `.double`, widened to Double; `.single` uses them as they are, one
     /// scratch per concurrent worker. Throws `CancellationError` if the task is cancelled
-    /// between tiles, and `CuboBraggError.nonFiniteRefinement` on the first tile holding a pattern that fails.
+    /// between tiles, and the first failing pattern's own error (a
+    /// `CuboBraggError.nonFiniteRefinement`, say) after the tile holding it.
     public static func detectAll(in source: some CubeSource, kernel: DetectorImage,
                                  options: BraggDiskOptions = BraggDiskOptions(),
                                  tiling: ScanTiling = .automatic) async throws -> BraggVectors {
@@ -239,8 +244,7 @@ public enum BraggDisks {
 
     /// The whole-cube pass with the failure accounting a progress-reporting caller needs. As `detectAll(in:kernel:options:tiling:)`
     /// (same peaks, bit for bit, for every pattern that detects), plus:
-    /// - `failurePolicy`: `.throwOnFirst` throws `CuboBraggError.nonFiniteRefinement` after the tile holding the first failing
-    ///   pattern; `.recordEmpty` gives a failing pattern an empty peak list, lists its scan-order index in
+    /// - `failurePolicy`: `.throwOnFirst` throws the first failing pattern's own error after the tile holding it; `.recordEmpty` gives a failing pattern an empty peak list, lists its scan-order index in
     ///   `BraggScanResult.failedPositions` and keeps going.
     /// - `isCancelled`: polled before each tile; when it returns true the pass throws `CancellationError` (as does a cancelled task).
     /// - `progress`: called after each tile with the fraction of scan positions done, in (0, 1], non-decreasing, 1 after the last tile.
@@ -252,14 +256,22 @@ public enum BraggDisks {
                                  isCancelled: @Sendable () -> Bool = { false },
                                  progress: @Sendable (Double) -> Void = { _ in }) async throws -> BraggScanResult {
         try await scan(in: source, kernel: kernel, options: options, tiling: tiling, failurePolicy: failurePolicy,
-                       isCancelled: isCancelled, progress: progress, forcedFailures: [])
+                       isCancelled: isCancelled, progress: progress, forcedFailures: [:])
     }
 
-    /// The pass behind both entries. `forcedFailures` (scan-order indices) makes those patterns fail as a non-finite refinement
-    /// does, so tests can exercise the failure accounting; the public entries pass none.
+    /// The pass behind both entries. `forcedFailures` (by scan-order index) makes those patterns fail with that error, so tests can exercise the failure accounting; the public entries pass none.
     static func scan(in source: some CubeSource, kernel: DetectorImage, options: BraggDiskOptions, tiling: ScanTiling,
                      failurePolicy: BraggFailurePolicy, isCancelled: @Sendable () -> Bool,
-                     progress: @Sendable (Double) -> Void, forcedFailures: Set<Int>) async throws -> BraggScanResult {
+                     progress: @Sendable (Double) -> Void, forcedFailures: [Int: CuboBraggError]) async throws -> BraggScanResult {
+        try await withInterruption(nil) {
+            try await scanned(source, kernel, options, tiling, failurePolicy, isCancelled, progress, forcedFailures)
+        }
+    }
+
+    private static func scanned(_ source: some CubeSource, _ kernel: DetectorImage, _ options: BraggDiskOptions,
+                                _ tiling: ScanTiling, _ failurePolicy: BraggFailurePolicy, _ isCancelled: @Sendable () -> Bool,
+                                _ progress: @Sendable (Double) -> Void,
+                                _ forcedFailures: [Int: CuboBraggError]) async throws -> BraggScanResult {
         try options.validate()
         let shape = source.shape
         guard shape.detectorRows == kernel.detectorRows, shape.detectorColumns == kernel.detectorColumns else {
@@ -272,7 +284,7 @@ public enum BraggDisks {
         var all: [[BraggPeak]] = []
         all.reserveCapacity(total)
         var failedPositions: [Int] = []
-        var firstFailure: String?
+        var firstFailure: (any Error)?
         for range in try tiling.ranges(for: shape) {
             try Task.checkCancellation()
             if isCancelled() { throw CancellationError() }
@@ -280,7 +292,7 @@ public enum BraggDisks {
             let count = tile.positionCount
             let first = all.count
             var slots = [[BraggPeak]](repeating: [], count: count)
-            var failures = [String?](repeating: nil, count: count)
+            var failures = [(any Error)?](repeating: nil, count: count)
             tile.values.withUnsafeBufferPointer { values in
                 slots.withUnsafeMutableBufferPointer { out in
                     failures.withUnsafeMutableBufferPointer { fail in
@@ -288,7 +300,7 @@ public enum BraggDisks {
                             f = SharedBuffer(base: fail.baseAddress!)
                         DispatchQueue.concurrentPerform(iterations: count) { k in
                             do {
-                                if forcedFailures.contains(first + k) { throw CuboBraggError.nonFiniteRefinement }
+                                if let forced = forcedFailures[first + k] { throw forced }
                                 if let single {
                                     o.base[k] = try single.detect(v.base + k * n, options: options).peaks
                                 } else {
@@ -296,7 +308,7 @@ public enum BraggDisks {
                                     o.base[k] = try detector.detect(values: pattern, options: options).peaks
                                 }
                             } catch {
-                                f.base[k] = error.localizedDescription
+                                f.base[k] = error
                             }
                         }
                     }
@@ -304,23 +316,23 @@ public enum BraggDisks {
             }
             let base = all.count
             for k in 0..<count {
-                guard let message = failures[k] else { continue }
-                if failurePolicy == .throwOnFirst { throw CuboBraggError.nonFiniteRefinement }
+                guard let error = failures[k] else { continue }
+                if failurePolicy == .throwOnFirst { throw error }
                 slots[k] = []
                 failedPositions.append(base + k)
-                if firstFailure == nil { firstFailure = message }
+                if firstFailure == nil { firstFailure = error }
             }
             all.append(contentsOf: slots)
             progress(Double(all.count) / Double(total))
         }
-        return BraggScanResult(vectors: BraggVectors(scanRows: shape.scanRows, scanColumns: shape.scanColumns, peaks: all),
-                               failedPositions: failedPositions, firstFailure: firstFailure)
+        return BraggScanResult(vectors: BraggVectors(uncheckedRows: shape.scanRows, columns: shape.scanColumns, peaks: all),
+                               failedPositions: failedPositions, firstFailure: firstFailure?.localizedDescription)
     }
 }
 
 /// What a whole-cube pass does with a pattern whose detection fails (a non-finite refinement).
 public enum BraggFailurePolicy: Sendable, Hashable {
-    /// Stop with `CuboBraggError.nonFiniteRefinement` (the behaviour of `BraggDisks.detectAll(in:kernel:options:tiling:)`).
+    /// Stop with the first failing pattern's error (the behaviour of `BraggDisks.detectAll(in:kernel:options:tiling:)`).
     case throwOnFirst
     /// Give the pattern an empty peak list, list it in `BraggScanResult.failedPositions` and carry on.
     case recordEmpty

@@ -11,11 +11,13 @@ public enum StrainFrame {
     /// degrees `r` give `a = -r·π/180` (a counterclockwise `coordinateRotation` of r degrees is `rotation = -r·π/180`
     /// here), so for `transposed == false` rotating a `coordinateRotation == 0` strain by `rotation` equals asking for
     /// `coordinateRotation = -rotation·180/π`. Element-wise over arrays of equal length (a NaN stays NaN).
+    /// Throws ``StrainMappingError/invalidInput(_:)`` when the lengths differ.
     /// Double; the same formulas as the Float32 original, relative agreement about 1e-6.
     public static func rotate(exx: [Double], eyy: [Double], exy: [Double], theta: [Double], rotation: Double, transposed: Bool)
-        -> (exx: [Double], eyy: [Double], exy: [Double], theta: [Double]) {
-        precondition(exx.count == eyy.count && exx.count == exy.count && exx.count == theta.count,
-                     "StrainFrame.rotate: the four components must have the same length")
+        throws -> (exx: [Double], eyy: [Double], exy: [Double], theta: [Double]) {
+        guard exx.count == eyy.count, exx.count == exy.count, exx.count == theta.count else {
+            throw StrainMappingError.invalidInput("the four strain components must have the same length (\(exx.count), \(eyy.count), \(exy.count), \(theta.count))")
+        }
         let n = exx.count
         let c = cos(rotation), s = sin(rotation)
         let c2 = c * c, s2 = s * s, sc = s * c
