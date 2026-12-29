@@ -514,13 +514,14 @@ parked for later. Speed against py4DSTEM is in `docs/benchmarks.md`.
   object 1e-4, probe 1e-5 of its largest value, errors 1e-5 relative (1e-4 at fractional positions). MPSGraph's Fourier transform took
   each of the ten detector sizes tried (13 x 26 to 512 x 512, primes among them), was up to about four times less exact than vDSP's in
   Float32 (root mean square 1.1e-7 to 1.2e-6 of the pattern's) and gave the same bits twice. That was measured on an Apple Silicon Mac with
-  the graph at its default optimisation level; the engine compiles it for the GPU alone, for which `GraphFFTProbe` has yet to be run.
+  the graph at its default optimisation level; the engine compiles it at level 0, for which `GraphFFTProbe` has yet to be run.
   Another batch size or another GPU may change the last digits, as they do not on the CPU path. The CPU stays the default.
 - **Ptychography in Float32 from an object of ones.** The tolerances above hold as long as no far field vanishes up to rounding. On the usual start,
   a probe with an aperture on an object of ones, the far field outside the aperture is rounding noise, and the projection gives the
   measured amplitude there a phase that is noise too, on every path, the Double one included. The reconstructions then go different
   ways. On 64 positions of a weak phase object (64 x 64 pixels, Linux) the Float32 CPU path and the Double path differ by up to 0.024 in the
-  object after one iteration and 0.06 after twenty, by up to 6e-3 in the probe, and by less than 1 % in the error. The Metal path is
+  object after one iteration and 0.06 after twenty, by up to 6e-3 in the probe (absolute; it starts with a peak of 0.078), and by less than 1 % in
+  the error. The Metal path is
   expected to differ about as much (on a stand-in for its transform: 0.06, 6e-3 and 3 %); none of the three is the right one.
   `PtychoSingleBench` prints these numbers.
 - **Double FFT on lengths vDSP does not take** (Bluestein: padded parallax sizes, ptychography detectors such as 165) is bound

@@ -82,7 +82,11 @@ struct PtychoSingleBench {
             let phases = (0..<size * size).map { phase($0 / size, $0 % size) }
             return try PtychographyArray(rows: size, columns: size, real: phases.map { cos($0) }, imaginary: phases.map { sin($0) })
         }
-        let truth = try object { r, c in 0.3 * sin(Double(r) / 3) * cos(Double(c) / 4) + 0.2 * sin(Double(r + 2 * c) / 5) }, ones = try object { _, _ in 0 }
+        let truth = try object { r, c in
+            let wave: Double = sin(Double(r) / 3) * cos(Double(c) / 4), diagonal: Double = sin(Double(r + 2 * c) / 5)
+            return 0.3 * wave + 0.2 * diagonal
+        }
+        let ones = try object { _, _ in 0 }
         let positions = (0..<64).map { PtychographyPosition(row: Double(36 + 8 * ($0 / 8)), column: Double(36 + 8 * ($0 % 8))) }
         let fft = FFT2D(rows: d, columns: d)
         var amplitudes = [Double]()

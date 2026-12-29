@@ -192,7 +192,7 @@ final class MetalSingleBatches: SingleBatches {
             let input = graph.placeholder(shape: extents, dataType: .complexFloat32, name: nil)
             let output = graph.fastFourierTransform(input, axes: [1, 2], descriptor: descriptor, name: nil)
             let options = MPSGraphCompilationDescriptor()
-            options.optimizationLevel = .level0      // the GPU alone: the default may place work on the CPU or the Neural Engine
+            options.optimizationLevel = .level0      // the default level may place work on the CPU or the Neural Engine
             return graph.compile(with: MPSGraphDevice(mtlDevice: device),
                                  feeds: [input: MPSGraphShapedType(shape: extents, dataType: .complexFloat32)],
                                  targetTensors: [output], targetOperations: nil, compilationDescriptor: options)
@@ -208,7 +208,7 @@ final class MetalSingleBatches: SingleBatches {
 
     func add(_ range: Range<Int>, amplitudes: UnsafePointer<Float>, object: (re: OwnedBuffer<Float>, im: OwnedBuffer<Float>),
              to sums: UpdateSums<Float>, errors: OwnedBuffer<Float>, check: () throws -> Void) throws {
-        // `commands` is kept until the batch is done: it wraps the buffers in `parts`.
+        // `commands` is kept until the batch is done: it wraps the last of `parts`.
         typealias Work = (positions: Range<Int>, set: Buffers, commands: MPSCommandBuffer, parts: [any MTLCommandBuffer])
         var running: Work?
         defer { running?.parts.forEach { $0.waitUntilCompleted() } }      // on an error, wait for the batch that was handed over last

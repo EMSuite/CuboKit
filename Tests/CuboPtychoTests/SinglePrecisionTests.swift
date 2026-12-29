@@ -5,7 +5,7 @@ import CuboPtycho
 /// 0.7.0: the Float32 single-slice engine against the Double engine, on amplitudes that come from a known object (a smooth
 /// phase object read through a Gaussian probe, naive DFT), so the data is consistent and the iteration is well conditioned.
 /// Tolerances (Float32): object 1e-4 absolute, probe 1e-5 of its largest value, error history 1e-5 relative. Measured on this scene after 3
-/// iterations: object 5.4e-6, probe 1.7e-6 of its largest value.
+/// iterations (Linux): object 1.5e-7, probe 1.0e-7 of its largest value.
 @Suite struct SinglePrecisionTests {
     static let d = 32, objectSize = 80, count = 36
 
@@ -35,7 +35,10 @@ import CuboPtycho
         } }
         var positions = [PtychographyPosition]()
         for i in 0..<count { positions.append(PtychographyPosition(row: Double(20 + (i / 6) * 8), column: Double(20 + (i % 6) * 8))) }
-        let twiddle = (0..<d).map { k in (cos(-2 * Double.pi * Double(k) / Double(d)), sin(-2 * Double.pi * Double(k) / Double(d))) }
+        let twiddle = (0..<d).map { k -> (Double, Double) in
+            let angle: Double = -2 * Double.pi * Double(k) / Double(d)
+            return (cos(angle), sin(angle))
+        }
         var amplitudes = [Double](repeating: 0, count: count * d * d)
         for p in 0..<count {
             var re = [Double](repeating: 0, count: d * d), im = re
@@ -88,7 +91,7 @@ import CuboPtycho
         #expect(single.positions.count == s.positions.count)
     }
 
-    /// Patterns with many counts make a probe far above 1. Its tolerance grows with it, the object's does not.
+    /// The more counts, the larger the probe (its peak is 1.2, 123 and 12267 here). Its tolerance grows with it, the object's does not.
     @Test(arguments: [10.0, 1000, 100_000]) func brightPatterns(factor: Double) throws {
         let s = try Self.scene().brighter(by: factor)
         let reference = try SingleslicePtychography.reconstruct(amplitudes: s.amplitudes, positions: s.positions, object: s.object,
@@ -106,8 +109,7 @@ import CuboPtycho
         let b = try SingleslicePtychography.reconstructSingle(amplitudes: s.amplitudes.map { Float($0) }, positions: s.positions,
                                                               object: s.object, probe: s.probe, iterations: 2, purePhaseObject: true,
                                                               fixProbeCenterOfMass: true, constrainProbeAmplitude: true)
-        #expect(zip(a.object.real, b.object.real).map { abs($0 - $1) }.max()! <= 1e-4)
-        #expect(zip(a.probe.imaginary, b.probe.imaginary).map { abs($0 - $1) }.max()! <= 1e-4)
+        Self.expectAgreement(a, b, errors: 1e-4)
         // pure phase: unit modulus
         let modulus = zip(b.object.real, b.object.imaginary).map { ($0 * $0 + $1 * $1).squareRoot() }
         #expect(modulus.allSatisfy { abs($0 - 1) < 1e-5 })

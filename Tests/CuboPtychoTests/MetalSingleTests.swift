@@ -126,20 +126,24 @@ struct MetalSingleTests {
     /// Asked before every batch: a stop comes through with a batch on the GPU, and the next reconstruction is not disturbed.
     @Test func cancelAndProgress() throws {
         let s = try SinglePrecisionTests.scene(), amplitudes = s.amplitudes.map { Float($0) }
-        try PositionBatches.$fixedSizes.withValue(Sizes(batch: 5, workers: 2)) {
-            let asked = Mutex(0), seen = Mutex([Int]())
-            func run(stopAt: Int) throws {
-                asked.withLock { $0 = 0 }
+        let asked = Mutex(0), seen = Mutex([Int]())
+        func run(stopAt: Int) throws {
+            asked.withLock { $0 = 0 }
+            let isCancelled: @Sendable () -> Bool = { asked.withLock { (count: inout Int) -> Bool in count += 1; return count == stopAt } }
+            let progress: @Sendable (Int, Int) -> Void = { done, total in seen.withLock { (all: inout [Int]) -> Void in all += [done, total] } }
+            try PositionBatches.$fixedSizes.withValue(Sizes(batch: 5, workers: 2)) {
                 _ = try SingleslicePtychography.reconstructSingle(
                     amplitudes: amplitudes, positions: s.positions, object: s.object, probe: s.probe, iterations: 2, path: .metal,
-                    isCancelled: { asked.withLock { $0 += 1; return $0 == stopAt } }, progress: { done, total in seen.withLock { $0 += [done, total] } })
+                    isCancelled: isCancelled, progress: progress)
             }
-            try run(stopAt: 0)
-            #expect(asked.withLock { $0 } == 2 * (1 + 8))      // each iteration, and each of its eight batches
-            #expect(seen.withLock { $0 } == [1, 2, 2, 2])
-            for stop in 1...18 { #expect(throws: CancellationError.self) { try run(stopAt: stop) } }
-            #expect(seen.withLock { $0.count } == 4 + 9 * 2)      // the stops in the second iteration come after the first was reported
         }
+        try run(stopAt: 0)
+        let questions: Int = asked.withLock { $0 }
+        #expect(questions == 18)      // two iterations, each asked once and once for each of its eight batches
+        #expect(seen.withLock { $0 } == [1, 2, 2, 2])
+        for stop in 1...18 { #expect(throws: CancellationError.self) { try run(stopAt: stop) } }
+        let reported: Int = seen.withLock { $0.count }
+        #expect(reported == 22)      // 4 from the first run and 9 times 2: the stops in the second iteration come after the first was reported
         SinglePrecisionTests.expectAgreement(try Self.double(s), try Self.metal(s), errors: 1e-5)
     }
 
