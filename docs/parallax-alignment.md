@@ -106,8 +106,9 @@ runs one pass at the minimum bin. Its coarse-to-fine bin rules are otherwise py4
   `.zeroShift` gives that group a zero update in the fit of the shifts, as the application does; the fit may still move it with the
   others. py4DSTEM's `align_images_fourier` returns NaN for it at most image sizes and a shift of rounding noise at the others. Constant means a root mean square variation of at most 1e-12
   of the mean in Double and 1e-5 in Float32, above the rounding the Fourier shifts leave (contrast that counting noise would
-  hide below 1e10 counts per pixel). Before, only a correlation with exactly equal values was refused; at sizes that
-  are not powers of two a constant image left rounding noise, and its peak was taken as a shift of many pixels.
+  hide below 1e10 counts per pixel). Before, only a correlation with exactly equal values was refused; at
+  lengths vDSP's DFT does not take (49, 100, 131, 165; seen on Linux) a constant image left rounding noise, and its peak was taken as a
+  shift of many pixels.
 - The images are shifted on several cores at once, on every core as long as the finished images that wait take 256 MB or less (Double
   images of about 1450 x 1450 on eight cores). The sums run in one order, so the bits do not depend on the number of cores, and
   they are those of the version that shifted one image after the other.
@@ -153,8 +154,7 @@ going on from the first (one pass at bin 1), and writes `continue.json`; it also
 Its second case has 13 images of 49 x 49 padded pixels, enough to be split over the cores, made from integers so that the Swift test repeats them
 exactly. The image is rolled by (3, -2) pixels between the calls, and the second call centres the shifts by a roll of (-3, 2).
 The Float32 calls are held to the same cases and the same tolerances as the Double ones, but for the pixels of the second case, 1e-5: at lengths
-vDSP's DFT does not take, 49 here, the rounding of `shiftedSingle` adds up, by about 2e-7 of the image with every bin (16 bins at 131 x 131
-differ from Double by 6e-6). At 48, 64 and 128 it hardly grows. Largest gaps on Linux:
+vDSP's DFT does not take, 49 here, the rounding of `shiftedSingle` adds up, by 2e-7 (49) to 5e-7 (165) of the image with every bin. At 48, 64 and 128 it hardly grows. Largest gaps on Linux:
 
 | Call | Shifts (px) | Image | Mask | Errors |
 |---|---|---|---|---|

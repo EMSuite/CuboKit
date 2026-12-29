@@ -73,6 +73,21 @@ private typealias Pins = ParallaxReconstructTests
         }
     }
 
+    /// The Float32 call places the edge window in the padded frame itself: with an odd padding the smaller half comes first, as in Double.
+    @Test func oddPadding() async throws {
+        let c = try #require(try Pins.pin().cases.first), sampling = ParallaxShift(row: c.reciprocalSampling, column: c.reciprocalSampling)
+        for (rows, columns) in [(3, 5), (5, 4), (1, 1), (0, 0)] {
+            let shape = try CubeShape(c.scan + c.detector)
+            let double = try ParallaxPreprocessing.prepare(c.cube, shape: shape, reciprocalSampling: sampling, energyEV: 200000, threshold: c.threshold,
+                                                           edgeBlend: c.edgeBlend, paddingRows: rows, paddingColumns: columns)
+            let single = try await ParallaxPreprocessing.prepare(source: MemoryCube(shape: shape, values: c.cube.map { Float($0) }), reciprocalSampling: sampling,
+                energyEV: 200000, threshold: c.threshold, edgeBlend: c.edgeBlend, paddingRows: rows, paddingColumns: columns)
+            let a = Numbers(try ParallaxReconstruction.reconstruct(double)), b = Numbers(try ParallaxReconstruction.reconstruct(single))
+            compare(b, bins: a.bins, shifts: a.shifts, image: a.image, mask: a.mask, errors: a.errors, stackNorms: a.stackNorms, maskSum: a.maskSum,
+                    "padding \(rows) and \(columns) in Float32 against Double")
+        }
+    }
+
     /// Two calls with different options: the second starts from the first one's stack, masks, shifts and image and adds to its errors.
     @Test func continuingMatchesPy4DSTEM() async throws {
         let p = try JSONDecoder().decode(Continued.self, from: Data(contentsOf: #require(parallaxFixture("continue"))))
@@ -250,7 +265,7 @@ private typealias Pins = ParallaxReconstructTests
     }
 
     /// Five images of a cross, one of them constant: its group has no shift of its own. Refused by default, also where the constant leaves
-    /// rounding noise in its correlation (any value but zero at these sizes); with `.zeroShift` it adds nothing to the fit.
+    /// rounding noise in its correlation (as any value but zero does at these lengths); with `.zeroShift` it adds nothing to the fit.
     @Test(arguments: [0, 0.123, 0.7, 1])
     func flatCorrelation(blank: Double) async throws {
         let rows = 9, columns = 11, offsets = [(0, 0), (-2, 0), (0, -2), (0, 2), (2, 0)]
