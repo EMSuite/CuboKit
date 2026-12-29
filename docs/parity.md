@@ -430,7 +430,7 @@ Tolerance `2e-6` normwise maximum error with unit floor; see DocC Scope for nume
 | `get_reference_g1g2` | `LatticeStrain.reference` | done: plain component medians of caller-selected valid ROI |
 | `get_strain_from_reference_g1g2`, `get_rotated_strain_map` | `LatticeStrain.strain` | done: py4DSTEM reference, rotation and theta signs; caller maps per scan position |
 | App c809679c intensity-once fit | `fitIntensityOnce` | named option: Float32 vectors, Double normal equations, weight floor 1e-6, RMS residual; original helper pin |
-| App's strain refit | `fitRobust` | named option: `fitIntensityOnce`, then one pass that drops peaks off the lattice; `weightExponent` 0 to 2 is the kit's own, 1 the app's; compared with a transcription by hand, tolerance 1e-6 of the vector length (`StrainRobustTests`) |
+| App's strain refit | `fitRobust` | named option: `fitIntensityOnce`'s equations, then one pass that drops peaks off the lattice; `weightExponent` 0 to 2 is the kit's own, 0.5 by default since #124 (`docs/strain.md`, "The weight of a disk"), 1 the fit before; compared with a transcription by hand, tolerance 1e-6 of the vector length (`StrainRobustTests`) |
 | App c809679c MAD reference | `referenceMAD` | named option: Float32 MAD rejection with 2% scale floor and half-population fallback; original helper pin |
 | App c809679c cluster-consensus selection | `chooseBasisConsensus`, `consensusDiagnostics` (the same scoring for a supplied basis) | named option: repeated vector clusters, bounded condition/support scoring; original helper pin |
 
@@ -485,6 +485,7 @@ Pins: `tools/embedding/pins.py`, `Tests/CuboEmbeddingTests/Fixtures/embedding.js
 | App multicorr peak order | `multicorrOrder = .correlationIntensity` | named option; py4DSTEM sorts by refined intensity |
 | App `detectorAdapted` | `BraggDiskOptions.detectorAdapted` | named helper; pinned to the app source |
 | App `ProbeRingHint` | `ProbeRingHint.outerEdge(of:)` | app-only (no py4DSTEM counterpart); pinned to the app source |
+| none (py4DSTEM's `minRelativeIntensity` is a fixed 0.005) | `BraggThreshold.measure(in:kernel:options:probeRadius:settings:)` | the kit's own rule: the lowest relative cut at and above which at most one pattern in twenty holds a maximum that neither neighbour in the scan line shows. The idea of a cut set by the noise maxima it lets through: Rickgauer, Grigorieff & Denk, eLife 6 (2017) e25648. Tested against its definition, exact, and on simulated scans with planted disks and counting noise; on five published scans the same three digits as the rule on NumPy detections of the same patterns, rounded up (`docs/bragg.md`). Limits: fixed marks count as disks, a scan step above the grain size counts disks as noise |
 
 Peak lists are `row`/`column`/`intensity`, brightest first. The app's Float32 arithmetic, kernel construction from a measured
 probe, funnel diagnostics, validation and provenance are not ported (`docs/bragg.md`). Tolerances: py4DSTEM 1e-9 px and 1e-10

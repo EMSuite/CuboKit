@@ -35,13 +35,14 @@ public struct LatticeBasis: Sendable, Equatable, Codable {
     /// Creates a basis.
     public init(g1: LatticeVector, g2: LatticeVector) { self.g1 = g1; self.g2 = g2 }
 }
-/// Fitted lattice and intensity-weighted mean Euclidean residual.
+/// Fitted lattice and the weighted Euclidean residual.
 public struct LatticeFit: Sendable {
     /// Fitted intercept relative to the supplied origin.
     public let origin: LatticeVector
     /// Fitted reciprocal basis.
     public let basis: LatticeBasis
-    /// Mean distance in detector units (RMS for the compatibility fit).
+    /// Distance of the peaks from the lattice in detector units: the intensity-weighted mean, or for the compatibility fits the RMS weighted
+    /// as the fit is.
     public let residual: Double
 }
 /// Infinitesimal strain in the requested coordinate frame; theta is in radians.

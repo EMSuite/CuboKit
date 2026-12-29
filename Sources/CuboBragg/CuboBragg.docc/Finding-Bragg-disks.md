@@ -31,6 +31,21 @@ let peaks = vectors[0, 0]                                                // the 
 `options.precision = .single` (``BraggPrecision``). Float32 runs on every detector size; sizes vDSP's DFT takes
 (64, 128, 192, 240, 256, ...) are the fastest.
 
+## Choosing the threshold
+
+`minimumRelativeIntensity` is a share of the brightest disk. How far down real disks reach before the noise starts depends on
+the exposure, so ``BraggThreshold`` measures it: a disk that neither neighbouring scan position shows is counted as noise, and the
+threshold is the lowest one at and above which at most one pattern in twenty holds such a disk.
+
+```swift
+var options = BraggDiskOptions()
+let threshold = try await BraggThreshold.measure(in: cube, kernel: kernel, options: options, probeRadius: 4)
+if let value = threshold.value { options.minimumRelativeIntensity = value }
+```
+
+``BraggThreshold/outcome`` says why there is no value where there is none, and ``BraggThreshold/atGivenThreshold`` how many disks
+and how much noise the options' own threshold lets through.
+
 ## When a result is short or empty
 
 ``BraggDetector/detectWithFunnel(_:options:)`` returns the peaks and a ``BraggFunnel``, the count of maxima left after
