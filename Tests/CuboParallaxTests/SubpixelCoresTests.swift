@@ -157,16 +157,60 @@ import Testing
         for workers in Self.workers.dropFirst() { #expect(try run(workers) == one, "\(workers) workers") }
     }
 
-    @Test func theDepthSections() throws {
-        let rows = 9, columns = 8, stack = Self.images(7, rows, columns)
+    /// The depth sections of the plain loop: one image after the other, each transform on its own.
+    static func plainSection(_ stack: [[Double]], _ rows: Int, _ columns: Int, _ angles: [ParallaxShift], defocus: Double, limit: Double, depth: Double) -> [Double] {
+        let fft = FFT2D(rows: rows, columns: columns)
+        var mean = [Double](repeating: 0, count: rows * columns)
+        for (image, angle) in zip(stack, angles) {
+            var re = image, im = [Double](repeating: 0, count: rows * columns)
+            fft.transform(&re, &im, inverse: false)
+            let sr: Double = -angle.row * depth / 1.2, sc: Double = -angle.column * depth / 1.1
+            for r in 0..<rows { for c in 0..<columns {
+                let i = r * columns + c, fr = parallaxFrequency(r, rows), fc = parallaxFrequency(c, columns)
+                let kr: Double = fr / 1.2, kc: Double = fc / 1.1
+                let q2: Double = kr * kr + kc * kc
+                let s: Double = sin(Double.pi * 0.025 * defocus * q2)
+                let sign: Double = i == 0 || s == 0 ? 0 : s > 0 ? 1 : -1
+                let m: Double = sign * (1 / (1 + pow(q2, 1) / pow(limit, 2)))
+                let phase: Double = -2 * Double.pi * (fr * sr + fc * sc)
+                let cs: Double = cos(phase) * m, sn: Double = sin(phase) * m
+                let a = re[i], b = im[i]
+                re[i] = a * cs - b * sn
+                im[i] = a * sn + b * cs
+            } }
+            fft.transform(&re, &im, inverse: true)
+            for i in mean.indices { mean[i] += re[i] }
+        }
+        return mean.map { $0 / Double(stack.count) }
+    }
+
+    /// 9 x 8 takes the transform without scratch, 16 x 24 the one with it.
+    @Test(arguments: [(9, 8), (16, 24)]) func theDepthSections(_ rows: Int, _ columns: Int) throws {
+        let stack = Self.images(7, rows, columns), angles = Self.shifts(7, 0.02), depths: [Double] = [-50, 0, 120]
         func run(_ workers: Int) throws -> [UInt64] {
             try ParallaxCores.$fixed.withValue(workers) {
-                Self.bits(try ParallaxDepthSectioning.section(stack: stack, rows: rows, columns: columns, probeAngles: Self.shifts(7, 0.02), sampling: .init(row: 1.2, column: 1.1),
-                    wavelength: 0.025, ctf: .defocusOnly(c1Angstrom: 80), depthsAngstrom: [-50, 0, 120], informationLimit: 0.4).flatMap { $0 })
+                Self.bits(try ParallaxDepthSectioning.section(stack: stack, rows: rows, columns: columns, probeAngles: angles, sampling: .init(row: 1.2, column: 1.1),
+                    wavelength: 0.025, ctf: .defocusOnly(c1Angstrom: 80), depthsAngstrom: depths, informationLimit: 0.4).flatMap { $0 })
             }
         }
-        let one = try run(1)
-        for workers in Self.workers.dropFirst() { #expect(try run(workers) == one, "\(workers) workers") }
+        let plain = Self.bits(depths.flatMap { Self.plainSection(stack, rows, columns, angles, defocus: 80, limit: 0.4, depth: $0) })
+        for workers in Self.workers { #expect(try run(workers) == plain, "\(workers) workers") }
+    }
+
+    /// No batch takes more than its limit unless it is a single image, and none is smaller than it must be.
+    @Test(arguments: [1, 4, 12, 40]) func theBatchesKeepToTheirMemory(_ cores: Int) {
+        ParallaxCores.$fixed.withValue(cores) {
+            for (kept, working) in [(8, 40), (8, 8), (0, 32), (16, 0)] {
+                for side in [64, 256, 512, 1024, 1500, 2048, 4096, 8192] {
+                    let limit = 256 << 20, k = kept * side * side, w = working * side * side
+                    func bytes(_ images: Int) -> Int { images * k + min(images, cores) * w }
+                    let size = ParallaxCores.batchSize(kept: k, working: w)
+                    #expect(size == 1 || bytes(size) <= limit, "\(side), \(kept) and \(working)")
+                    #expect(size == 2 * cores || bytes(size + 1) > limit, "\(side), \(kept) and \(working)")
+                }
+            }
+            #expect(ParallaxCores.batchSize(kept: 0, working: 0) == 2 * cores)
+        }
     }
 
     @Test func badOffsetsAreRefused() {

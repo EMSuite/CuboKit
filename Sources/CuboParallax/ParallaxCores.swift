@@ -16,12 +16,21 @@ enum ParallaxCores {
         }
     }
 
-    /// `make(i)` for the images `0..<count` side by side, a batch at a time, and `use(batch, results)` with their results after each
-    /// batch. A batch is two images for every core, fewer when `bytesPerImage` would take it past 256 MB. `check` is called on the
-    /// caller's thread before each batch and stops the pass by throwing.
-    static func batches<Made: Sendable>(_ images: Int, bytesPerImage: Int, check: () throws -> Void, make: @Sendable (Int) -> Made,
+    /// The images of a batch: two for every core, fewer (at least one) where the batch would take more than `limit` bytes. Each image
+    /// holds `kept` bytes until the end of the batch, and `working` bytes more while a core is at it.
+    static func batchSize(kept: Int, working: Int, limit: Int = 256 << 20) -> Int {
+        let cores = count
+        let running = limit / max(kept + working, 1)                      // as many as fit while every one of them is running
+        guard running >= cores else { return max(running, 1) }
+        return min((limit - cores * working) / max(kept, 1), 2 * cores)
+    }
+
+    /// `make(i)` for the images `0..<images` side by side, a batch at a time (``batchSize(kept:working:limit:)``), and
+    /// `use(batch, results)` with their results after each batch. `check` is called on the caller's thread before each batch and stops
+    /// the pass by throwing.
+    static func batches<Made: Sendable>(_ images: Int, kept: Int, working: Int, check: () throws -> Void, make: @Sendable (Int) -> Made,
                                         use: (Range<Int>, [Made]) -> Void) throws {
-        let size = min(2 * count, max((256 << 20) / max(bytesPerImage, 1), 1))
+        let size = batchSize(kept: kept, working: working)
         var first = 0
         while first < images {
             try check()
