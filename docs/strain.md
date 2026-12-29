@@ -34,12 +34,11 @@ The four compatibility options are independent:
 - `fitIntensityOnce`: Float32 inputs/output, Double normal equations weighted by
   intensity once, weights floored at 1e-6, RMS residual. This exposes the original
   fit helper; the app's subsequent local robust refit/orchestration is not implied.
-- `fitRobust`: the same weights, then one pass that drops peaks off the lattice and fits the rest again. Its
-  `weightExponent` (in a scan `StrainMapOptions.robustWeightExponent`) sets the power of the intensity: 1 by default,
-  0 weights all peaks alike. py4DSTEM's fit has the power 2 and drops nothing; with 2 the two agree for disks down to
-  a thousandth of the brightest, below which the floor of 1e-6 holds the weight up here. On its public Si/SiGe scan
-  the maps with a smaller power lie closer to the strain that the measured Ge content allows (#124); one scan does not
-  settle a default.
+- `fitRobust`: the same equations, then one pass that drops peaks off the lattice and fits the rest again. Its
+  `weightExponent` (in a scan `StrainMapOptions.robustWeightExponent`) sets the power of the intensity: 0.5 by default
+  (see "The weight of a disk"), 1 weights by the intensity as `fitIntensityOnce` does, 0 weights all peaks alike.
+  py4DSTEM's fit has the power 2 and drops nothing; with 2 the two agree for disks down to a thousandth of the
+  brightest, below which the floor of 1e-6 holds the weight up here.
 - `referenceMAD`: Float32 component medians followed by rejection when the sum
   of the two vector distances exceeds median distance + max(3*1.4826*MAD,
   0.02*mean basis length). Retain all candidates if fewer than half survive.
@@ -63,6 +62,66 @@ Result-returning variants (0.6.0; the plain calls are unchanged and delegate to 
 - `StrainMapResult.referenceInlierCount`: positions the reference is the median of (equals `referencePositionCount`
   for the median method, the MAD-retained count for `.madRejection`, 0 for a supplied reference).
 
+### The weight of a disk
+
+Counting noise alone asks for weight I. But in a crystal of 50 nm and more a bright disk is not filled evenly, so the
+maximum of its correlation lies off its centre by a fraction of a pixel, which does not shrink with the intensity and
+changes slowly with thickness and tilt. Where a few bright disks decide the lattice, that reads as strain. Until
+CuboKit 0.13 `fitRobust` weighted by I; two cases with a known answer speak for the square root (#124).
+
+**Measured:** py4DSTEM's public Si/SiGe scan (50 x 200 positions, about 110 nm thick) against the strain that its Ge
+map from EELS allows. RMS error of the profile, the median over the 50 rows, across the layers: 1.75 % with I² (py4DSTEM's
+fit), and with the outlier pass 0.43 % with I, 0.30 % with √I, 0.31 % with I^0.25 and 0.34 % with equal weights; in the
+plane of the layers, where it should be 0: 0.94, 0.50, 0.28, 0.25 and 0.27 %. Position by position √I wins as well: 0.51 %
+against 0.63 % with I across the layers, 0.46 % against 0.64 % in their plane. The gain across the layers is all in the Si
+(0.27 % against 0.46 %). In the SiGe layers the columns are as far off as before (0.35 % against 0.34 %), and
+the values of the five layers are further from the expected ones (RMS 0.33 % against 0.18 %): the first should read 1.21 %
+and reads 0.71 % with √I, 1.32 % with I.
+
+**Simulated:** `tools/strain/weights.py` draws Bloch-wave discs of Si and of coherent Si0.82Ge0.18 (+1.2 % along [001])
+down [110] at 300 kV, for random small tilts and several thicknesses, with a diffuse background and counting noise;
+py4DSTEM finds the disks. RMS error across the layers in Si / in SiGe, in %, all but I² with the outlier pass:
+
+| Case | Electrons | I², py4DSTEM | I | √I | I^0.25 | equal |
+|---|---|---|---|---|---|---|
+| 50 to 110 nm, tilts to 5 mrad, probe radius 3 px | 100 000 | 2.00 / 2.03 | 1.07 / 1.11 | 0.80 / 0.81 | 0.74 / 0.76 | 0.72 / 0.76 |
+| | 10 000 | 2.02 / 2.10 | 1.09 / 1.12 | 0.87 / 0.88 | 0.86 / 0.88 | 0.93 / 0.93 |
+| | 3 000 | 2.05 / 2.09 | 1.13 / 1.13 | 0.93 / 1.00 | 0.96 / 1.05 | 1.01 / 1.13 |
+| the same, tilts to 1.5 mrad | 100 000 | 1.85 / 1.65 | 0.95 / 0.90 | 0.69 / 0.64 | 0.60 / 0.58 | 0.54 / 0.54 |
+| | 10 000 | 1.83 / 1.67 | 0.99 / 0.94 | 0.71 / 0.72 | 0.67 / 0.73 | 0.67 / 0.76 |
+| | 3 000 | 1.83 / 1.77 | 0.98 / 1.03 | 0.87 / 0.87 | 0.89 / 0.87 | 0.94 / 0.93 |
+| 50 to 110 nm, tilts to 5 mrad, probe radius 6 px | 100 000 | 2.08 / 2.09 | 1.67 / 1.66 | 1.42 / 1.47 | 1.27 / 1.30 | 1.21 / 1.29 |
+| | 10 000 | 2.18 / 2.21 | 1.66 / 1.73 | 1.41 / 1.47 | 1.32 / 1.42 | 1.37 / 1.48 |
+| | 3 000 | 2.33 / 2.29 | 1.67 / 1.62 | 1.36 / 1.34 | 1.35 / 1.29 | 1.42 / 1.39 |
+| 10 to 30 nm, tilts to 5 mrad, probe radius 3 px | 100 000 | 0.73 / 0.65 | 0.63 / 0.55 | 0.59 / 0.53 | 0.60 / 0.52 | 0.61 / 0.52 |
+| | 10 000 | 0.77 / 0.71 | 0.67 / 0.62 | 0.65 / 0.63 | 0.66 / 0.67 | 0.68 / 0.72 |
+| | 3 000 | 0.93 / 0.85 | 0.83 / 0.75 | 0.87 / 0.81 | 0.94 / 0.86 | 1.01 / 1.01 |
+| | 1 000 | 1.07 / 1.00 | 0.89 / 0.83 | 1.00 / 0.95 | 1.06 / 1.00 | 1.16 / 1.08 |
+| 50 to 110 nm, tilts to 5 mrad, precessed by 8.7 mrad (0.5°) | 100 000 | 0.18 / 0.16 | 0.18 / 0.18 | 0.20 / 0.19 | 0.21 / 0.20 | 0.23 / 0.21 |
+| | 10 000 | 0.24 / 0.22 | 0.24 / 0.22 | 0.26 / 0.23 | 0.28 / 0.25 | 0.33 / 0.26 |
+| | 3 000 | 0.34 / 0.33 | 0.32 / 0.29 | 0.34 / 0.29 | 0.38 / 0.30 | 0.45 / 0.34 |
+| | 1 000 | 0.57 / 0.52 | 0.53 / 0.47 | 0.54 / 0.51 | 0.55 / 0.53 | 0.59 / 0.60 |
+| 10 to 30 nm, the same precession | 100 000 | 0.21 / 0.17 | 0.11 / 0.11 | 0.11 / 0.11 | 0.12 / 0.12 | 0.13 / 0.13 |
+| | 10 000 | 0.33 / 0.24 | 0.19 / 0.18 | 0.19 / 0.20 | 0.20 / 0.22 | 0.21 / 0.25 |
+| | 3 000 | 0.40 / 0.42 | 0.27 / 0.28 | 0.32 / 0.31 | 0.36 / 0.36 | 0.42 / 0.45 |
+| | 1 000 | 0.57 / 0.63 | 0.51 / 0.57 | 0.55 / 0.54 | 0.59 / 0.55 | 0.68 / 0.60 |
+
+Without precession √I is better than I in every thick case. Equal weights are a little better still at a high dose and worse
+at a low one, where faint disks are badly placed; I^0.25 does as well as √I, which is the smaller step away from the rule for
+counting noise. In a thin specimen all of them are close; across the layers I is the best from about 3000 electrons a pattern
+down, by 6 % at 3000 and 14 % at 1000.
+
+**With precession I is the better weight,** in thick crystals too: the disks are filled more evenly and the error falls to a
+third or less from 10 000 electrons a pattern up, and by less at a lower dose. √I then costs up to about 20 %, at most
+0.05 % strain in this table. Set `weightExponent: 1` (in a scan `robustWeightExponent`) for precessed data. The same is
+likely for a patterned probe, which was not simulated.
+
+The error that is left in a thick crystal without precession comes from the disks, not from the weights. Not in the
+simulation: Kikuchi lines, other materials and zone axes.
+
+`weightExponent: 1` gives the earlier results bit for bit. The residual of a fit is weighted with the fit's own weights, so
+it moves with the default too: on the measured scan its median goes from 0.53 to 0.57 px for the same disks.
+
 The compatibility options are mac4DSTEM's original helpers, kept as numeric functions only. The pins of all but
 `fitRobust` come from a frozen copy of that original text (`tools/strain/pins.py` compiles it with `swiftc`, removing
 only access and isolation qualifiers; it never imports or executes CuboStrain). The generator checks Python 3.12.4,
@@ -74,7 +133,7 @@ peaks measured on public `small_datacube.dm4` crop [0,0,200:312,200:312]. Its in
 Absolute tolerance 1e-10 for primary fits/strains (no bit-exact claim across SVD implementations); measured maximum
 fit gap 5.33e-15, strain gap 8.88e-16 on the pins. Compatibility helpers match their original-source pins exactly
 (tolerance 0). `fitRobust` has no such pin: `StrainRobustTests` compares it with a transcription of the formulas by
-hand (1e-6 of the vector length), its power 2 with `LatticeStrain.fit`, and its default with the bits it gave before
+hand (1e-6 of the vector length), its power 2 with `LatticeStrain.fit`, and its power 1 with the bits it gave before
 the power could be chosen. These pins establish reference agreement and recover planted strain; they are not
 microscope validation or performance measurements.
 
@@ -110,7 +169,7 @@ pixel size) are applied by the caller before the peaks arrive.
    per-position origin, g1, g2 and residual, the reference, and exx, eyy, exy, theta, all flat Double arrays with NaN at
    unfitted positions (py4DSTEM stores 0 in the fit maps and meaningless strain values there, flagged only by `mask`).
 4. The mac4DSTEM variants stay the existing named options, now selectable per run: `fitMethod = .intensityOnce` or
-   `.robustIntensityOnce` (with `robustWeightExponent`), `referenceMethod = .madRejection`; the consensus basis
+   `.robustIntensityOnce` (with `robustWeightExponent`, 0.5 by default), `referenceMethod = .madRejection`; the consensus basis
    (`chooseBasisConsensus`) is used by passing `StrainDirections.lattice(basis:)` as the directions. py4DSTEM is the
    default of every option.
 

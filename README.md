@@ -23,7 +23,7 @@ differs.
 | `CuboPhase` | the centre-of-mass reference (plane fit, constant, given origins), the R–Q rotation by curl or divergence, py4DSTEM's iterative DPC, Fourier iDPC with explicit boundary/calibration | centre of mass and iterative DPC; Fourier iDPC |
 | `CuboVirtual` (origins) | per-position origins (`get_origin`), centred, calibrated and centre-shifted virtual images and patterns; `CuboCore`'s `OriginFit` (`fit_origin`) | py4DSTEM pins (CPU) |
 | `CuboVirtual` (median, Friedel origin, probes) | the median pattern and virtual diffraction over a real-space mask or weights (mean, max, median), `get_origin`'s scan mask and fast centre, the Friedel origin (`get_origin_friedel`, with a beamstop mask and DFT upsampling), the beamstop mask, the vacuum probe and the probe kernels (flat, Gaussian, sine² and logistic sigmoid) that Bragg disk detection uses | py4DSTEM pins (CPU) |
-| `CuboParallax` | matrix-DFT cross-correlation alignment, periodic Fourier shifts and fixed/running-reference image stacks (Double, CPU; default factor 8), constant-order preprocessing, aberration fit and correction, depth sectioning, subpixel upsampling with position correction | py4DSTEM pins; `docs/parallax-alignment.md` |
+| `CuboParallax` | matrix-DFT cross-correlation alignment, periodic Fourier shifts and fixed/running-reference image stacks (Double, CPU; default factor 8), constant-order preprocessing, the reconstruction (whole, one alignment bin per call or continued, in Double or Float32), aberration fit and correction, depth sectioning, subpixel upsampling with position correction | py4DSTEM pins; `docs/parallax-alignment.md` |
 | `CuboStrain` | basis selection from histogram maxima, measured-direction indexing, lattice fits, references and rotated strain tensors | CPU Double primary path; three original-source compatibility options; `docs/strain.md` |
 | `CuboVirtual` (polar) | py4DSTEM's polar-elliptical cube (`PolarCube`) and radial background (`RadialBackground`) | py4DSTEM pins (CPU, Double) |
 | `CuboEmbedding` | PCA and Lloyd k-means on row-major matrices; binned diffraction feature vectors; py4DSTEM's `Featurization` with NMF and Gaussian mixtures | CPU Double; scikit-learn 1.4.2 (PCA, k-means) and 1.9.1 (NMF, GMM) pins; 4DSTEM Studio variants as named options; `docs/embedding.md` |
@@ -83,8 +83,8 @@ centerColumn: qy0, radius: r)`. Storage is C order `[scanRow][scanColumn][detect
 
 ## Parallax image alignment
 
-`CuboParallax` holds the parallax pieces: CPU cross-correlation alignment with matrix-DFT subpixel refinement, preprocessing, aberration fit and correction, depth sectioning and subpixel upsampling.
-The default upsampling factor is 8. Inputs and outputs use Double; translations are in row/column pixels with
+`CuboParallax` holds the parallax pieces: CPU cross-correlation alignment with matrix-DFT subpixel refinement, preprocessing, the reconstruction (`ParallaxReconstruction`), aberration fit and correction, depth sectioning and subpixel upsampling.
+The default upsampling factor is 8. Inputs and outputs use Double (`ParallaxReconstruction` and the shifter also take Float32); translations are in row/column pixels with
 periodic boundaries. A stack can use a fixed reference (default) or `runningAverage: true` as in py4DSTEM.
 
 ```swift
@@ -105,7 +105,7 @@ print(alignment.shifts[0])  // translation applied to moving; alignment.images a
 
 On the four regression stacks, shifts, shifted pixels, means and DFT patches match the pinned py4DSTEM oracle
 within `1e-10` normwise relative error, with a unit scale floor. This is oracle agreement, not a guarantee that an arbitrary image has an unambiguous
-correlation peak. Full parallax reconstruction, detector grouping and shift regularisation remain future work.
+correlation peak. `ParallaxReconstruction.reconstruct` runs the coarse-to-fine alignment of the whole bright-field stack, `reconstructNextBin` one bin of it.
 See `docs/parallax-alignment.md` for fixture provenance, supported inputs and numerical conventions.
 
 ## How numbers are held
