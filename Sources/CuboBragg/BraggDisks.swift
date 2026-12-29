@@ -363,7 +363,7 @@ extension BraggDiskOptions {
 }
 
 /// A pointer handed to concurrent workers that each touch only their own elements.
-private struct SharedBuffer<T>: @unchecked Sendable {
+struct SharedBuffer<T>: @unchecked Sendable {
     let base: UnsafeMutablePointer<T>
     init(base: UnsafePointer<T>) { self.base = UnsafeMutablePointer(mutating: base) }
     init(base: UnsafeMutablePointer<T>) { self.base = base }

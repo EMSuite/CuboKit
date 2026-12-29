@@ -100,6 +100,55 @@ edge 10, spacing 12, sigma 2). Wall ms per pattern.
 With `.multicorr` the time is the matrix-DFT refinement in Double (`CuboParallax`, about 4 ms per peak; a Float matrix DFT there is the next speed-up), not the
 correlation, which is why the two precisions are close there.
 
+## The threshold measured from the scan (`BraggThreshold`)
+
+`minimumRelativeIntensity` is a share of the brightest disk, 0.005 in py4DSTEM. Where the noise starts on that scale depends on the
+exposure. `BraggThreshold.measure(in:kernel:options:probeRadius:settings:isCancelled:progress:)` finds it from the scan and leaves
+`BraggDiskOptions` as it is: the caller decides whether to use the value.
+
+**The rule.** A disk is usually there again at the next scan position, a noise maximum is not. A maximum of relative intensity `a` is
+unrepeated at the threshold `t` when `a >= t` and neither the position before nor the one after in the scan line has a maximum of
+at least `t / 2` within the match radius, which is half the probe radius and at least 1.5 px. The threshold is the lowest one of the
+range at and above which at most one pattern in twenty holds an unrepeated maximum. With `b` the brightest partner, `a` is unrepeated
+for `2b < t <= a`, so the rule is evaluated exactly. The value is rounded up to three digits: the number shown is the number used.
+
+**What it reads.** 600 patterns are judged (`Settings.patternCount`), on an even grid over the scan; in a smaller scan every position
+with two neighbours. With their neighbours that is up to 1800 patterns read. Detection is the caller's (`options`, without the peak
+cap), down to half of the lowest threshold considered (`Settings.range`, 0.0003 to 0.03). With a `minimumAbsoluteIntensity`, half of it
+is enough for a neighbour. A pattern is judged when it and both neighbours have maxima, among them the
+reference of the relative cut.
+
+**What it returns.** `outcome` holds the threshold with the share of patterns that hold an unrepeated maximum and the disks per
+pattern, or the reason there is none: `.scanTooSmall` (no position has two neighbours), `.tooFewPatterns` (fewer than 20 judged),
+`.aboveRange` (too many unrepeated maxima at the highest threshold considered). `atGivenThreshold` is the same at the options' own
+cut, so that the difference in disks per pattern can be shown, and `curve` the same over the range.
+
+**Five published scans** (26 scan lines of each, spread over the scan). Kernel: a synthetic probe of the radius given, width 2 px, with a sigmoid
+trench from one to two radii; `edgeBoundary` 2, `correlationSigma` 2. Python is the same rule on a NumPy
+transcription of `find_Bragg_disks`, on the same 600 patterns; the kit's value is Python's rounded up. The fifth column repeats it
+in Python on four other grids of 600 patterns:
+
+| Scan | Radius, spacing (px) | Kit | Python, same patterns | Python, other patterns | Disks per pattern at 0.005 | at the measured cut |
+|---|---|---|---|---|---|---|
+| Al-Cu-Li A (Zenodo 6645396) | 2, 3 | 0.00115 | 0.001145 | 0.00108 to 0.00119 | 23.2 | 28.9 |
+| Al-Cu-Li B (same) | 2, 3 | 0.00155 | 0.001545 | 0.00150 to 0.00156 | 23.1 | 26.2 |
+| steel with G-phase (5597738) | 4, 8 | 0.00144 | 0.001434 | 0.00137 to 0.00146 | 16.7 | 24.4 |
+| Al-Mg-Si with β″ (2652906) | 2.5, 4 | 0.0119 | 0.01182 | 0.0118 to 0.0128 | 13.9 | 11.6 |
+| Sb₂Se₃ film (24723074) | 6, 10 | 0.0106 | 0.01055 | 0.0101 to 0.0106 | 27.7 | 15.4 |
+
+**Whose rule.** Neither py4DSTEM nor pyxem has one. Setting a detection threshold by the noise maxima it lets
+through is standard (Rickgauer, Grigorieff & Denk, eLife 6 (2017) e25648, with a noise model). The neighbours take the model's place
+here, because a Poisson model of the single pattern left 0.4, 2.5 and 13.6 noise maxima a pattern on scan A, Al-Mg-Si and steel. One pattern in
+twenty, half the threshold for a partner, the match radius and 600 patterns are the kit's choices. What the threshold changes in phase
+maps: 4DSTEM-Studio#612.
+
+**Limits.** A noise maximum can have another one near its place in a neighbour by chance and does not count then. The share of
+such patterns grows as the match radius nears the peak spacing: on simulated scans with 5 px spacing 5 to 8 % of the patterns
+held a noise maximum at radii up to 3 px, 11 to 19 % at 4.5 px. What stands at the same place in every pattern (a hot pixel, a
+detector seam) counts as a disk. Where the scan step is larger than the grains, real disks count as unrepeated: the threshold
+comes out too high and weak disks are lost, or there is none. Not measured: a scan with a detector descan so strong that a disk
+moves by more than the match radius from one position to the next.
+
 ## Funnel
 
 `BraggDetector.detectWithFunnel(_:options:)` returns the peaks of `detect` (identical) and a `BraggFunnel`: the number of maxima

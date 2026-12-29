@@ -20,6 +20,7 @@ is the median fill of non-finite pixels, public.
 ``BraggDiskOptions/multicorrOrder``, and the helpers ``BraggDiskOptions/mac4DSTEM`` and
 ``BraggDiskOptions/detectorAdapted(detectorRows:detectorColumns:probeRadius:base:)``.
 ``ProbeRingHint`` is the app's suggestion for a ring-structured probe's radius.
+``BraggThreshold`` measures the relative cut a scan's own noise asks for, in place of py4DSTEM's fixed 0.005.
 
 ``BraggVectorClassification`` is py4DSTEM's `braggvectorclassification`: peaks labelled by the nearest reference vector,
 an NMF of the label matrix, then split, merge, accept and reject steps, and the class images and class patterns.
@@ -52,6 +53,7 @@ an NMF of the label matrix, then split, merge, accept and reject steps, and the 
 - ``BraggTieOrder``
 - ``BraggNonFinitePixels``
 - ``BraggPrecision``
+- ``BraggThreshold``
 
 ### Classification
 
