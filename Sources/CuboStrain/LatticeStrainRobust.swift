@@ -2,13 +2,13 @@ import Foundation
 
 /// The robust local fit and the basis helpers that mac4DSTEM's strain map is built from.
 extension LatticeStrain {
-    /// Robust intensity-once fit of [origin, g1, g2] to indexed peaks: ``fitIntensityOnce(_:)`` on the peaks, then one
-    /// reweighted pass that drops peaks whose distance to the fitted lattice exceeds
+    /// Robust fit of [origin, g1, g2] to indexed peaks: the equations of ``fitIntensityOnce(_:)`` with the intensities raised
+    /// to `weightExponent` as weights, then one more pass that drops peaks whose distance to the fitted lattice exceeds
     /// `max(0.35, median + 3 * max(1.4826 * MAD, 0.05))` (median and MAD of the distances, detector units) and refits the
     /// rest. The first fit is kept when fewer than `minimumPeaks` peaks would remain or when nothing is dropped.
     ///
-    /// Weights are the intensities floored at 1e-6 and divided by the largest weight when it exceeds 1, before every
-    /// fit, so a very bright peak cannot trip the representability guard (the ratios are all the fit depends on).
+    /// With the power 1 the weights are the intensities floored at 1e-6 and divided by the largest weight when it exceeds 1,
+    /// before every fit, so a very bright peak cannot trip the representability guard (the ratios are all the fit depends on).
     /// Any finite intensity is accepted: the ratios are taken in Double wherever Float32 would overflow or lose the small
     /// weights.
     ///
@@ -18,7 +18,8 @@ extension LatticeStrain {
     /// brightest peak: fainter ones weigh 1e-6 here, the floor below, and less there. In a crystal of 50 nm and more
     /// a bright disk is not filled evenly, so its correlation maximum lies off its centre by a fraction of a pixel that
     /// does not shrink with the intensity; a smaller power keeps a few bright disks from deciding the lattice.
-    /// `docs/strain.md` has the measured and the simulated case behind the default. With 1 the fit is, bit for bit, the one
+    /// `docs/strain.md` has the measured and the simulated cases behind the default; for precessed data 1 is the better power.
+    /// The residual is weighted with the same weights as the fit, so it depends on the power too. With 1 the fit is, bit for bit, the one
     /// of the versions before 0.5 became the default. For any power but 1 the weights are the intensities divided by the
     /// largest one, raised to the power in Double and floored at 1e-6.
     /// The peak coordinates are relative to the diffraction origin; the returned origin is the fitted intercept in the

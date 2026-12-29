@@ -131,8 +131,9 @@ public enum StrainFitMethod: Sendable, Equatable {
     case py4DSTEM
     /// mac4DSTEM's intensity-once normal equations in Float32 (``LatticeStrain/fitIntensityOnce(_:)``).
     case intensityOnce
-    /// ``intensityOnce`` after one robust reweighting pass that drops off-lattice peaks (``LatticeStrain/fitRobust(_:minimumPeaks:weightExponent:)``),
-    /// with ``StrainMapOptions/robustWeightExponent``;
+    /// The equations of ``intensityOnce`` with the intensity raised to ``StrainMapOptions/robustWeightExponent`` as the weight (the square
+    /// root by default; the case keeps its name from when it was the intensity itself), and one more pass that drops off-lattice peaks
+    /// (``LatticeStrain/fitRobust(_:minimumPeaks:weightExponent:)``);
     /// a position whose fit the kit refuses (invalid input) is left unfitted and counted in ``StrainMapResult/refusedFitCount``.
     case robustIntensityOnce
 }
@@ -211,7 +212,8 @@ public struct StrainMapResult: Sendable {
     public let g2Row: [Double]
     /// Fitted g2, column component (`g2y`).
     public let g2Column: [Double]
-    /// Intensity-weighted mean distance of the indexed peaks from the fitted lattice (`error`).
+    /// Distance of the indexed peaks from the fitted lattice (`error`): the intensity-weighted mean with ``StrainFitMethod/py4DSTEM``, the RMS
+    /// weighted as the fit is with the two other methods.
     public let residual: [Double]
     /// The reference lattice the strain is measured against.
     public let reference: LatticeBasis

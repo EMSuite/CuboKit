@@ -4,7 +4,7 @@ Bloch-wave convergent-beam discs of Si and of coherent Si0.82Ge0.18, stretched b
 and several thicknesses; py4DSTEM finds the disks, and the lattice is fitted with different weights as `LatticeStrain.fitRobust` does. The truth is 0
 in Si, the planted strain across the layers and 0 in their plane. Nothing here is a pin; docs/strain.md has the results.
 
-  python tools/strain/weights.py [cases ...]      # thick, small-tilts, wide-probe, thin; all of them take about 15 minutes on four cores
+  python tools/strain/weights.py [cases ...]      # the names in CASES; the two precessed ones take 15 minutes each on four cores, the rest as long together
 
 Model: zone-axis Laue zone, Lobato and Van Dyck's scattering factors (py4DSTEM's table), B = 0.46 A^2, absorption U' = 0.03 U, 30 % of the
 electrons in a smooth diffuse background, Poisson noise. The detector is that of py4DSTEM's Si/SiGe scan (128 x 128, {111} at 15 px, turned by 18 deg).
@@ -30,9 +30,12 @@ TURN = np.deg2rad(-18.)
 TURNED = np.array([[np.cos(TURN), -np.sin(TURN)], [np.sin(TURN), np.cos(TURN)]])  # crystal frame to detector frame: v @ TURNED.T
 BACKGROUND = 0.3
 BASIS = np.array([[np.sqrt(2) / A0, 1 / A0], [np.sqrt(2) / A0, -1 / A0]])  # {111} of Si: x in the layers, y across them
-# name: probe radius in px, patterns of each crystal, largest tilt in mrad, thicknesses in A, doses in electrons per pattern
-CASES = {'thick': (3., 40, 5., range(500, 1101, 100), (1e5, 1e4, 3e3)), 'small-tilts': (3., 40, 1.5, range(500, 1101, 100), (1e5, 1e4, 3e3)),
-         'wide-probe': (6., 30, 5., range(500, 1101, 100), (1e5, 1e4, 3e3)), 'thin': (3., 40, 5., range(100, 301, 50), (1e5, 1e4, 1e3))}
+# name: probe radius in px, patterns of each crystal, largest tilt in mrad, thicknesses in A, doses in electrons per pattern, precession in mrad
+CASES = {'thick': (3., 40, 5., range(500, 1101, 100), (1e5, 1e4, 3e3), 0), 'small-tilts': (3., 40, 1.5, range(500, 1101, 100), (1e5, 1e4, 3e3), 0),
+         'wide-probe': (6., 30, 5., range(500, 1101, 100), (1e5, 1e4, 3e3), 0), 'thin': (3., 40, 5., range(100, 301, 50), (1e5, 1e4, 3e3, 1e3), 0),
+         'thick-precessed': (3., 24, 5., range(500, 1101, 200), (1e5, 1e4, 3e3, 1e3), 8.7),
+         'thin-precessed': (3., 24, 5., range(100, 301, 100), (1e5, 1e4, 3e3, 1e3), 8.7)}
+AZIMUTHS = 24  # directions of the beam on the precession cone
 WEIGHTS = [('I^2, no pass (py4DSTEM)', 2, False), ('I', 1, True), ('I^0.5', .5, True), ('I^0.25', .25, True), ('equal', 0, True)]
 
 
@@ -92,10 +95,13 @@ def deposit(places, weights, image):
 
 
 def patterns(job):
-    """One tilt at every thickness."""
-    radius, thicknesses, ge, strain, tilt, seed = job
-    crystal, points = Crystal(ge, strain), disc(radius) + np.random.default_rng(seed).uniform(-.125, .125, 2)
-    waves = crystal.intensities(tilt + points * PIXEL @ TURNED, thicknesses)
+    """One tilt at every thickness, averaged over the precession cone if there is one."""
+    radius, thicknesses, precession, ge, strain, tilt, seed = job
+    step = .5 if precession else .25
+    crystal, points = Crystal(ge, strain), disc(radius, step) + np.random.default_rng(seed).uniform(-step / 2, step / 2, 2)
+    azimuth = 2 * np.pi * (np.arange(AZIMUTHS) + .5 * (seed % 2)) / AZIMUTHS
+    cone = precession * 1e-3 / WAVELENGTH * np.c_[np.cos(azimuth), np.sin(azimuth)] if precession else np.zeros((1, 2))
+    waves = np.mean([crystal.intensities(tilt + beam + points * PIXEL @ TURNED, thicknesses) for beam in cone], 0)
     centres = CENTRE + crystal.g @ TURNED.T / PIXEL
     images = np.zeros((len(thicknesses), SIZE, SIZE))
     for g in np.flatnonzero(((centres > -radius - 2) & (centres < SIZE + radius + 2)).all(1)):
@@ -144,12 +150,12 @@ def lattices(job):
 def main(names):
     with Pool(4) as pool:
         for name in names:
-            radius, count, tilt, thicknesses, doses = CASES[name]
+            radius, count, tilt, thicknesses, doses, precession = CASES[name]
             thicknesses = np.array(thicknesses, float)
             random = np.random.default_rng(7)
             size, angle = tilt * 1e-3 * np.sqrt(random.random(count)), 2 * np.pi * random.random(count)
             tilts = np.c_[size * np.cos(angle), size * np.sin(angle)] / WAVELENGTH
-            jobs = [(radius, thicknesses, ge, strain, t, n) for ge, strain in ((0., 0.), (GE, PLANTED)) for n, t in enumerate(tilts)]
+            jobs = [(radius, thicknesses, precession, ge, strain, t, n) for ge, strain in ((0., 0.), (GE, PLANTED)) for n, t in enumerate(tilts)]
             images = np.array(pool.map(patterns, jobs, chunksize=1)).reshape(2, count, len(thicknesses), SIZE, SIZE)
             image = np.zeros((SIZE, SIZE))
             deposit(CENTRE + disc(radius), np.ones(len(disc(radius))), image)
@@ -157,7 +163,7 @@ def main(names):
             with contextlib.redirect_stdout(io.StringIO()):
                 measured, x, y = probe.measure_disk()
                 kernel = np.asarray(probe.get_kernel(mode='sigmoid', origin=(x, y), radii=(0, 4 * measured)))
-            print(f'\n{name}: probe radius {radius:g} px, {thicknesses[0] / 10:g} to {thicknesses[-1] / 10:g} nm, tilts to {tilt:g} mrad')
+            print(f'\n{name}: probe radius {radius:g} px, {thicknesses[0] / 10:g} to {thicknesses[-1] / 10:g} nm, tilts to {tilt:g} mrad, precession {precession:g} mrad')
             print('RMS error of the strain across the layers in Si / SiGe, then in their plane, in %')
             for dose in doses:
                 jobs = [(images[m, n, t], radius, kernel, m == 1, dose, (m, n, t)) for m in (0, 1) for n in range(count) for t in range(len(thicknesses))]
