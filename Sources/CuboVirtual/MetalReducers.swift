@@ -27,14 +27,10 @@ final class MetalContext: @unchecked Sendable {
     let measureOrigin: MTLComputePipelineState
     let weightedPattern: MTLComputePipelineState
 
-    /// The machine's device alone: found in an instant, where ``shared`` compiles the kernels.
-    static let systemDevice: (any MTLDevice)? = MTLCreateSystemDefaultDevice()
-
     /// Made on first use, from the passes on ``HeavyWorkExecutor`` (never by a question about availability): compiling the five
     /// kernels takes long enough to be seen as a stutter on the main thread.
     static let shared: Result<MetalContext, CuboVirtualError> = {
-        guard let device = systemDevice else { return .failure(.noMetalDevice) }
-        do { return .success(try MetalContext(device: device)) } catch let e as CuboVirtualError {
+        do { return .success(try MetalContext(device: UsableMetalDevice.shared.get())) } catch let e as CuboVirtualError {
             return .failure(e)
         } catch { return .failure(.metal(error.localizedDescription)) }
     }()

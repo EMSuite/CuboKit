@@ -11,7 +11,7 @@ import Foundation
 import Metal
 
 /// Thrown by ``ResidentCube/init(loading:tiling:memoryLimit:)`` for a cube that cannot be held resident (but a machine without a Metal device
-/// throws `CuboVirtualError.noMetalDevice`, as before).
+/// throws `CuboVirtualError.noMetalDevice`, as before, and one whose GPU is too old for the kernels `CuboVirtualError.metal`).
 public enum ResidentCubeError: Error, Equatable, Sendable, LocalizedError {
     case unavailable(ResidentCube.UnavailableReason)
 
@@ -47,8 +47,8 @@ public actor ResidentCube: StoredCubeSource {
     public nonisolated var elementType: ElementType { storage.elementType }
 
     /// Loads every pattern of `source`, tile by tile, into one buffer. Throws `CuboVirtualError.noMetalDevice` without a
-    /// device and ``ResidentCubeError/unavailable(_:)`` when the cube is larger than `memoryLimit` bytes
-    /// (by default ``memoryCapFraction`` of the physical memory) or than the device's largest buffer (`maxBufferLength`); ask
+    /// device, `CuboVirtualError.metal` with one too old for the kernels, and ``ResidentCubeError/unavailable(_:)`` when the cube is
+    /// larger than `memoryLimit` bytes (by default ``memoryCapFraction`` of the physical memory) or than the device's largest buffer (`maxBufferLength`); ask
     /// ``availability(of:)`` first to get the reason as a value and its words as ``UnavailableReason/message``.
     ///
     /// Order of the checks: ``availability(of:)`` reports the memory cap before the Metal device, whereas this initialiser asks for
@@ -101,7 +101,7 @@ public actor ResidentCube: StoredCubeSource {
 
     /// Why a cube cannot be held resident here.
     public enum UnavailableReason: Equatable, Sendable {
-        /// There is no Metal device here.
+        /// There is no Metal device here, or only one that the kit cannot use (``VirtualDiffraction/metalIsAvailable``).
         case noMetalDevice
         /// The cube (`bytes`, in the type it is held in) is larger than the memory cap (`cap` bytes: the caller's limit, or
         /// ``memoryCapFraction`` of `physicalMemory`).
@@ -113,7 +113,7 @@ public actor ResidentCube: StoredCubeSource {
         public var message: String {
             func gb(_ n: Int) -> String { String(format: "%.1f GB", Double(n) / 1e9) }
             switch self {
-            case .noMetalDevice: return "There is no Metal device here, so the cube cannot be held resident."
+            case .noMetalDevice: return "There is no Metal device here that can be used, so the cube cannot be held resident."
             case .exceedsMemoryCap(let bytes, let cap, let physical):
                 guard cap == ResidentCube.memoryCap(physicalMemory: UInt64(max(physical, 0))) else {
                     return "The cube is \(gb(bytes)) in memory; a resident cube may use at most \(gb(cap)) here."
@@ -148,7 +148,7 @@ public actor ResidentCube: StoredCubeSource {
         guard bytes <= cap else {
             return .unavailable(.exceedsMemoryCap(bytes: bytes, cap: cap, physicalMemory: Int(clamping: physicalMemory)))
         }
-        guard let device = MetalContext.systemDevice else { return .unavailable(.noMetalDevice) }
+        guard let device = try? UsableMetalDevice.shared.get() else { return .unavailable(.noMetalDevice) }
         guard bytes <= device.maxBufferLength else {
             return .unavailable(.exceedsMetalBufferLimit(bytes: bytes, limit: device.maxBufferLength))
         }
