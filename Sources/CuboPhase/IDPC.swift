@@ -7,6 +7,10 @@ public enum IDPCBoundary: Sendable, Equatable {
     case periodic
     /// Center the field in a zero-valued grid, enlarged by an integer factor.
     case zeroPadded(factor: Int)
+    /// Continue the phase beyond every edge as its mirror image: the field is extended to twice the rows and columns, each
+    /// component changing its sign across the edges it points at (Bon, Monneret and Wattellier, Applied Optics 51, 5698,
+    /// 2012). The phase needs neither to vanish nor to repeat at the edges.
+    case mirrored
 }
 
 /// Physical calibration converting detector-pixel CoM shifts to projected phase.
@@ -33,14 +37,22 @@ public enum IDPC {
     /// Mean-subtracts each component before padding and the phase after cropping.
     /// Sampling sets spatial units; `gradientScale` converts input values to a gradient.
     /// The field must already be rotated/transposed into the scan frame by the caller.
+    ///
+    /// `regularization` is ε. Without a value it is 1e-4 for `.periodic` and `.zeroPadded`, and 0 for `.mirrored`. An ε above
+    /// 0 weakens wide features: at 1e-4 the map of a 256 x 256 scan holds 72 % of a blob of sigma 10 scan positions and
+    /// 46 % of a step, so it shows a lattice on an even background and is no phase in radians. `.mirrored` with ε = 0
+    /// returns the phase at full height, and with it whatever is wrong with the shifts at large distances: take a slope
+    /// such as descan off first (``CenterOfMassReference/planeFit``), else it bends the whole map. A constant is
+    /// always taken off here.
     /// A padded grid that needs more than `memoryLimit` bytes (32 a point; half the physical memory by default) throws
     /// `MemoryCapExceeded`. The work space of the Fourier transform comes on top, up to another 32 a point.
     public static func integrate(_ field: ScanVectorField, rowSampling: Double = 1,
                                  columnSampling: Double = 1, gradientScale: Double = 1,
-                                 regularization: Double = 1e-4,
+                                 regularization: Double? = nil,
                                  boundary: IDPCBoundary = .zeroPadded(factor:2),
                                  memoryLimit: Int = MemoryCapExceeded.defaultCap()) throws -> [Double] {
-        let rows = field.scanRows, columns = field.scanColumns
+        let rows = field.scanRows, columns = field.scanColumns, mirrored = boundary == .mirrored
+        let regularization = regularization ?? (mirrored ? 0 : 1e-4)
         guard rows > 1, columns > 1,
               rowSampling.isFinite, rowSampling > 0, columnSampling.isFinite, columnSampling > 0,
               gradientScale.isFinite, regularization.isFinite, regularization >= 0,
@@ -48,7 +60,11 @@ public enum IDPC {
             throw CuboPhaseError.invalidParameter("iDPC needs a finite field, positive sampling and nonnegative regularization")
         }
         let factor: Int
-        switch boundary { case .periodic: factor = 1; case .zeroPadded(let value): factor = value }
+        switch boundary {
+        case .periodic: factor = 1
+        case .zeroPadded(let value): factor = value
+        case .mirrored: factor = 2
+        }
         guard factor > 0, rows <= Int.max/factor, columns <= Int.max/factor else {
             throw CuboPhaseError.invalidParameter("iDPC padded dimensions overflow or factor is not positive")
         }
@@ -63,7 +79,7 @@ public enum IDPC {
         guard qmax.isFinite, qmax > 0, epsilon.isFinite else {
             throw CuboPhaseError.invalidParameter("iDPC frequency scale overflows or underflows")
         }
-        let ro = (nr-rows)/2, co = (nc-columns)/2
+        let ro = mirrored ? 0 : (nr-rows)/2, co = mirrored ? 0 : (nc-columns)/2
         let row = field.row.map{$0*gradientScale}, column = field.column.map{$0*gradientScale}
         guard row.allSatisfy(\.isFinite), column.allSatisfy(\.isFinite) else {
             throw CuboPhaseError.invalidParameter("iDPC gradient conversion overflow")
@@ -74,6 +90,7 @@ public enum IDPC {
             let k = (r+ro)*nc+c+co, j = r*columns+c
             ar[k] = row[j]-meanRow; br[k] = column[j]-meanColumn
         } }
+        if mirrored { extendByMirroring(&ar, &br, rows: rows, columns: columns) }
         let fft = FFT2D(rows:nr,columns:nc)
         fft.transform(&ar,&ai,inverse:false); fft.transform(&br,&bi,inverse:false)
         for r in 0..<nr { for c in 0..<nc {
@@ -94,10 +111,27 @@ public enum IDPC {
         return result
     }
 
+    /// Fills a grid of 2 rows x 2 columns whose first quarter holds the gradient of a phase, so that it is the gradient of
+    /// that phase mirrored at both edges: a component changes its sign along its own direction and keeps it along the other.
+    private static func extendByMirroring(_ row: inout [Double], _ column: inout [Double], rows: Int, columns: Int) {
+        let width = 2 * columns
+        for r in 0..<rows {
+            let top = r * width, bottom = (2 * rows - 1 - r) * width
+            for c in 0..<columns {
+                let opposite = width - 1 - c
+                let a = row[top + c], b = column[top + c]
+                row[top + opposite] = a; column[top + opposite] = -b
+                row[bottom + c] = -a; column[bottom + c] = b
+                row[bottom + opposite] = -a; column[bottom + opposite] = -b
+            }
+        }
+    }
+
     /// Returns projected phase in radians, using ∇φ=2π·Q_sampling·CoM.
-    /// Sampling is in Å per scan pixel and Å⁻¹ per detector pixel.
+    /// Sampling is in Å per scan pixel and Å⁻¹ per detector pixel. Only a map without regularization has the height of the
+    /// phase at every width; see `integrate`.
     public static func integratePhysical(_ field: ScanVectorField, calibration: IDPCPhysicalCalibration,
-                                         regularization: Double = 1e-4,
+                                         regularization: Double? = nil,
                                          boundary: IDPCBoundary = .zeroPadded(factor:2),
                                          memoryLimit: Int = MemoryCapExceeded.defaultCap()) throws -> [Double] {
         try integrate(field,rowSampling:calibration.rowSamplingAngstrom,
