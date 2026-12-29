@@ -100,6 +100,49 @@ edge 10, spacing 12, sigma 2). Wall ms per pattern.
 With `.multicorr` the time is the matrix-DFT refinement in Double (`CuboParallax`, about 4 ms per peak; a Float matrix DFT there is the next speed-up), not the
 correlation, which is why the two precisions are close there.
 
+## The threshold measured from the scan (`BraggThreshold`)
+
+`minimumRelativeIntensity` is a share of the brightest disk, 0.005 in py4DSTEM. Where the noise starts on that scale depends on the
+exposure. `BraggThreshold.measure(in:kernel:options:probeRadius:settings:isCancelled:progress:)` finds it from the scan and leaves
+`BraggDiskOptions` as it is: the caller decides whether to use the value.
+
+**The rule.** A disk is usually there again at the next scan position, a noise maximum is not. A maximum of relative intensity `a` is
+unrepeated at the threshold `t` when `a >= t` and neither the position before nor the one after in the scan line has a maximum of
+at least `t / 2` within the match radius, which is half the probe radius and at least 1.5 px. The threshold is the lowest one at
+and above which at most one pattern in twenty holds an unrepeated maximum. With `b` the brightest partner, `a` is unrepeated for
+`2b < t <= a`, so the rule is evaluated exactly. The value is rounded up to three digits: the number shown is the number used.
+
+**What it reads.** About 600 patterns (`Settings.patternCount`), in runs of seven neighbours spread over the whole scan, of which
+three are judged: 1400 patterns read. The runs are the same on every call. Detection is the caller's (`options`, without the peak
+cap), down to half of the lowest threshold tried (`Settings.range`, 0.0003 to 0.03).
+
+**What it returns.** `outcome` holds the threshold with the share of patterns that hold an unrepeated maximum and the disks per
+pattern, or the reason there is none: `.scanTooSmall` (no position has two neighbours), `.tooFewPatterns` (fewer than 20 with a
+disk), `.aboveRange` (noise at every threshold tried). `atGivenThreshold` is the same at the options' own cut, so that the
+difference in disks per pattern can be shown, and `curve` the same over the range.
+
+**Five published scans** (26 scan lines of each, spread over the scan; sigmoid kernel, `sigma_cc` 2). Python is the same rule on a NumPy
+transcription of `find_Bragg_disks`, on the same 600 patterns; the last column repeats it on other sets of 600:
+
+| Scan | Kit | Python, same patterns | Python, other patterns | Disks per pattern at 0.005 | at the measured cut |
+|---|---|---|---|---|---|
+| Al-Cu-Li A (Zenodo 6645396) | 0.00110 | 0.00110 | 0.00108 to 0.00123 | 23.0 | 28.1 |
+| Al-Cu-Li B (same) | 0.00154 | 0.00153 | 0.00153 to 0.00167 | 23.4 | 26.5 |
+| steel with G-phase (5597738) | 0.00136 | 0.00136 | 0.00143 to 0.00151 | 16.7 | 25.2 |
+| Al-Mg-Si with β″ (2652906) | 0.0118 | 0.0118 | 0.0108 to 0.0128 | 13.9 | 11.5 |
+| Sb₂Se₃ film (24723074) | 0.0114 | 0.0114 | 0.0096 to 0.0127 | 29.8 | 16.0 |
+
+**Whose rule.** Neither py4DSTEM nor pyxem has one. Setting a detection threshold by the noise maxima it lets
+through is standard (Rickgauer, Grigorieff & Denk, eLife 6 (2017) e25648, with a noise model). The neighbours take the model's place
+here, because a Poisson model of the single pattern left 0.4, 2.5 and 13.6 noise maxima a pattern on scan A, Al-Mg-Si and steel. One pattern in
+twenty, half the threshold for a partner, the match radius and 600 patterns are the kit's choices. What the threshold changes in phase
+maps: 4DSTEM-Studio#612.
+
+**Limits.** A noise maximum can have another one near its place in a neighbour by chance and does not count then. What stands at the
+same place in every pattern (a hot pixel, a detector seam) counts as a disk. Where the scan step is larger than the grains, real
+disks count as unrepeated: the threshold comes out too high and weak disks are lost, or there is none. Not measured: a scan with a
+detector descan so strong that a disk moves by more than the match radius from one position to the next.
+
 ## Funnel
 
 `BraggDetector.detectWithFunnel(_:options:)` returns the peaks of `detect` (identical) and a `BraggFunnel`: the number of maxima

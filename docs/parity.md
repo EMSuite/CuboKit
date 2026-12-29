@@ -485,6 +485,7 @@ Pins: `tools/embedding/pins.py`, `Tests/CuboEmbeddingTests/Fixtures/embedding.js
 | App multicorr peak order | `multicorrOrder = .correlationIntensity` | named option; py4DSTEM sorts by refined intensity |
 | App `detectorAdapted` | `BraggDiskOptions.detectorAdapted` | named helper; pinned to the app source |
 | App `ProbeRingHint` | `ProbeRingHint.outerEdge(of:)` | app-only (no py4DSTEM counterpart); pinned to the app source |
+| none (py4DSTEM's `minRelativeIntensity` is a fixed 0.005) | `BraggThreshold.measure(in:kernel:options:probeRadius:settings:)` | the kit's own rule: the lowest relative cut at and above which at most one pattern in twenty holds a maximum that neither neighbour in the scan line shows. The idea of a cut set by the noise maxima it lets through: Rickgauer, Grigorieff & Denk, eLife 6 (2017) e25648. Tested against its definition, exact, and on simulated scans with planted disks and counting noise; on five published scans equal to the rule on NumPy detections of the same patterns (`docs/bragg.md`). Limits: fixed marks count as disks, a scan step above the grain size counts disks as noise |
 
 Peak lists are `row`/`column`/`intensity`, brightest first. The app's Float32 arithmetic, kernel construction from a measured
 probe, funnel diagnostics, validation and provenance are not ported (`docs/bragg.md`). Tolerances: py4DSTEM 1e-9 px and 1e-10

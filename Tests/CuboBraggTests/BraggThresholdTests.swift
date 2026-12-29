@@ -1,0 +1,292 @@
+import CuboCore
+import CuboVirtual
+import Foundation
+import Testing
+@testable import CuboBragg
+
+/// The disk threshold measured from the scan (`BraggThreshold`): the rule on peak lists written out by hand and against its
+/// definition evaluated threshold by threshold, and the whole way on planted scans whose noise and faintest disks are known.
+@Suite struct BraggThresholdTests {
+    typealias Neighbourhood = BraggThreshold.Neighbourhood
+
+    static func peak(_ row: Double, _ column: Double, _ intensity: Double) -> BraggPeak {
+        BraggPeak(row: row, column: column, intensity: intensity)
+    }
+
+    static func measure(_ judged: [Neighbourhood], given: Double = 0.005, settings: BraggThreshold.Settings = .init()) -> BraggThreshold {
+        BraggThreshold.measure(judged, given: given, matchRadius: 1.5, settings: settings)
+    }
+
+    // MARK: The rule
+
+    /// Twenty patterns, so one may hold an unrepeated maximum. The faintest that a second pattern holds decides.
+    @Test func theSecondPatternWithAnUnrepeatedMaximumDecides() throws {
+        let beam = Self.peak(30, 30, 1)
+        let clean = Neighbourhood(pattern: [beam], neighbours: [[beam], [beam]])
+        var judged = [Neighbourhood](repeating: clean, count: 20)
+        judged[3].pattern.append(Self.peak(10, 10, 0.02))
+        #expect(Self.measure(judged).value == 0.0003, "one pattern in twenty is allowed at any threshold")
+        judged[7].pattern.append(Self.peak(40, 12, 0.004))
+        judged[7].pattern.append(Self.peak(50, 12, 0.003))   // the same pattern again: it counts once
+        let measured = Self.measure(judged)
+        #expect(measured.value == 0.00401)
+        let point = try measured.outcome.get()
+        #expect(point.unrepeatedShare == 0.05 && point.disksPerPattern == 21.0 / 20)
+        #expect(measured.atGivenThreshold == point.with(threshold: 0.005))
+        #expect(measured.patternCount == 20)
+    }
+
+    /// A partner counts from half the threshold on, within the match radius, in either neighbour.
+    @Test func aPartnerMayBeHalfAsBrightInEitherNeighbour() {
+        func spans(_ neighbours: [[BraggPeak]]) -> [[Double]] {
+            BraggThreshold.unrepeatedSpans(Neighbourhood(pattern: [Self.peak(10, 10, 0.004)], neighbours: neighbours), matchRadius: 1.5)
+                .map { [$0.above, $0.upTo] }
+        }
+        #expect(spans([[], []]) == [[0, 0.004]])
+        #expect(spans([[Self.peak(10, 11.4, 0.0021)], []]) == [])
+        #expect(spans([[], [Self.peak(11.4, 10, 0.0021)]]) == [])
+        #expect(spans([[Self.peak(8.7, 10, 0.0015)], [Self.peak(10, 10, 0.0019)]]) == [[0.0038, 0.004]])
+        #expect(spans([[Self.peak(10, 11.6, 0.004)], [Self.peak(8.4, 10, 0.004)]]) == [[0, 0.004]])
+    }
+
+    /// Against the definition, evaluated by itself at every threshold that can matter, on random lists.
+    @Test func theRuleIsItsDefinition() throws {
+        var random = Seeded(state: 11)
+        for _ in 0..<12 {
+            let judged = (0..<60).map { _ -> Neighbourhood in
+                func list() -> [BraggPeak] {
+                    let n = Int.random(in: 0...12, using: &random)
+                    return (0..<n).map { _ -> BraggPeak in
+                        let level: Double = pow(10, Double.random(in: -3.8 ... -1.2, using: &random))
+                        return Self.peak(Double.random(in: 0...9, using: &random), Double.random(in: 0...9, using: &random), level)
+                    }
+                }
+                return Neighbourhood(pattern: list(), neighbours: [list(), list()])
+            }
+            func holdsUnrepeated(_ one: Neighbourhood, _ t: Double) -> Bool {
+                one.pattern.contains { a in
+                    a.intensity >= t && !one.neighbours.joined().contains { b in
+                        b.intensity >= t / 2 && hypot(a.row - b.row, a.column - b.column) < 1.5
+                    }
+                }
+            }
+            func share(_ t: Double) -> Double { Double(judged.count { holdsUnrepeated($0, t) }) / 60 }
+            var settings = BraggThreshold.Settings()
+            settings.unrepeatedShare = 0.2
+            settings.range = 0.0003...0.2
+            let measured = Self.measure(judged, settings: settings)
+            for point in measured.curve { #expect(point.unrepeatedShare == share(point.threshold)) }
+            let value = try #require(measured.value)
+            // Every maximum's own intensity and twice every possible partner's: the share changes nowhere else.
+            let own = judged.flatMap { $0.pattern.map(\.intensity) }
+            let partners = judged.flatMap { $0.neighbours.joined().map { 2 * $0.intensity } }
+            let turns = (own + partners).filter { settings.range.contains($0) }
+            #expect(turns.filter { $0 >= value }.allSatisfy { share($0) <= 0.2 })
+            let below = try #require(own.filter { $0 < value }.max())
+            #expect(share(below) > 0.2 || own.filter { $0 < value && share($0) > 0.2 }.max().map { $0 > value * 0.99 } == true)
+        }
+    }
+
+    @Test func whatCannotBeMeasuredIsSaid() {
+        let beam = Self.peak(30, 30, 1)
+        let clean = Neighbourhood(pattern: [beam], neighbours: [[beam], [beam]])
+        #expect(Self.measure([Neighbourhood](repeating: clean, count: 19)).outcome == .failure(.tooFewPatterns(19)))
+        #expect(Self.measure([]).outcome == .failure(.tooFewPatterns(0)))
+        let moving = Neighbourhood(pattern: [beam, Self.peak(10, 10, 0.2)], neighbours: [[beam], [beam]])
+        let refused = Self.measure([Neighbourhood](repeating: moving, count: 40))
+        #expect(refused.outcome == .failure(.aboveRange) && refused.value == nil)
+        #expect(refused.curve.count == 41 && refused.curve.allSatisfy { $0.unrepeatedShare == 1 && $0.disksPerPattern == 2 })
+    }
+
+    @Test func theValueHasThreeDigitsAndIsRoundedUp() {
+        #expect([0.0012, 0.0011999, 0.00999, 0.0099951, 0.0154321].map(BraggThreshold.justAbove) == [0.00121, 0.0012, 0.01, 0.01, 0.0155])
+        for i in 1..<1000 {
+            let value: Double = Double(i) / 100_000
+            #expect(BraggThreshold.justAbove(value) > value && BraggThreshold.justAbove(value) <= value * 1.0101 + 1e-15, "\(value)")
+        }
+    }
+
+    // MARK: The positions
+
+    @Test(arguments: [(512, 512), (100, 100), (31, 8), (6, 5), (3, 3), (1, 300), (300, 1), (300, 2)])
+    func theRunsAreNeighboursSpreadOverTheScan(rows: Int, columns: Int) {
+        let runs = BraggThreshold.runs(scanRows: rows, scanColumns: columns, patternCount: 600)
+        let alongRows = columns >= 3
+        for run in runs {
+            #expect(run.count >= 3 && run.allSatisfy { (0..<rows).contains($0.row) && (0..<columns).contains($0.column) })
+            #expect(zip(run, run.dropFirst()).allSatisfy {
+                alongRows ? $1.row == $0.row && $1.column == $0.column + 1 : $1.column == $0.column && $1.row == $0.row + 1
+            })
+        }
+        let places = runs.joined().map { $0.row * columns + $0.column }
+        #expect(!places.isEmpty && Set(places).count == places.count, "no position twice")
+        if rows * columns > 5_000 {
+            #expect(runs.count == 200)
+            for quarter in 0..<4 {
+                let here = runs.count { ($0[0].row * 2 / rows) * 2 + $0[0].column * 2 / columns == quarter }
+                #expect((40...60).contains(here), "\(here) of 200 runs in one quarter of the scan")
+            }
+        }
+    }
+
+    @Test func aScanWithoutNeighboursHasNoRuns() async throws {
+        #expect(BraggThreshold.runs(scanRows: 2, scanColumns: 2, patternCount: 600).isEmpty)
+        let cube = try MemoryCube(shape: CubeShape(scanRows: 2, scanColumns: 2, detectorRows: 48, detectorColumns: 48),
+                                  values: [Float](repeating: 1, count: 4 * 48 * 48))
+        let measured = try await BraggThreshold.measure(in: cube, kernel: ScanResultTests.kernel(), options: ScanResultTests.options)
+        #expect(measured.outcome == .failure(.scanTooSmall) && measured.patternCount == 0 && measured.curve.isEmpty)
+    }
+
+    // MARK: Planted scans
+
+    static let size = 48, scanRows = 12, scanColumns = 28
+    /// Three strong disks, and one that is `faint` of the beam. Grains are seven positions wide, so the faint disk has four places.
+    static let strong: [(Double, Double)] = [(10, 24), (38, 24), (24, 10)]
+    static func faintPlace(column: Int) -> (Double, Double) { [(12, 38), (36, 38), (24, 39), (35, 12)][column / 7] }
+
+    /// A scan of Gaussian disks (σ 1.5 px) on a flat background with counting noise: `counts` at the top of the beam, `background` and
+    /// `faint` as shares of it.
+    static func scan(counts: Double, background: Double, faint: Double) throws -> MemoryCube {
+        var random = Seeded(state: 5)
+        var values: [Float] = []
+        values.reserveCapacity(scanRows * scanColumns * size * size)
+        for _ in 0..<scanRows {
+            for column in 0..<scanColumns {
+                var disks: [(Double, Double, Double)] = strong.map { ($0.0, $0.1, 0.1) }
+                let place = faintPlace(column: column)
+                disks += [(24, 24, 1), (place.0, place.1, faint)]
+                for r in 0..<size {
+                    for c in 0..<size {
+                        var mean = background
+                        for d in disks {
+                            let dr = Double(r) - d.0, dc = Double(c) - d.1
+                            mean += d.2 * exp(-(dr * dr + dc * dc) / 4.5)
+                        }
+                        mean *= counts
+                        let angle = Double.random(in: 0..<(2 * Double.pi), using: &random)
+                        let normal = sqrt(-2 * log(Double.random(in: Double.leastNonzeroMagnitude..<1, using: &random))) * cos(angle)
+                        values.append(Float(max(0, mean + mean.squareRoot() * normal)))
+                    }
+                }
+            }
+        }
+        return try MemoryCube(shape: CubeShape(scanRows: scanRows, scanColumns: scanColumns, detectorRows: size, detectorColumns: size), values: values)
+    }
+
+    /// A disk of the planted width less a wider one of the same sum, so that a flat background gives nothing.
+    static func kernel() throws -> DetectorImage {
+        func disk(_ variance: Double) -> [Double] {
+            var v = [Double](repeating: 0, count: size * size)
+            for r in 0..<size {
+                for c in 0..<size {
+                    let dr = Double(min(r, size - r)), dc = Double(min(c, size - c))
+                    v[r * size + c] = exp(-(dr * dr + dc * dc) / (2 * variance))
+                }
+            }
+            let sum = v.reduce(0, +)
+            return v.map { $0 / sum }
+        }
+        return try DetectorImage(detectorRows: size, detectorColumns: size, values: zip(disk(2.25), disk(9)).map { $0 - $1 }, path: .cpu)
+    }
+
+    static var options: BraggDiskOptions {
+        var o = BraggDiskOptions()
+        o.edgeBoundary = 4; o.minimumPeakSpacing = 5; o.subpixel = .parabolic; o.correlationSigma = 1
+        return o
+    }
+
+    /// Over the whole scan at one threshold: the share of patterns with a maximum where nothing was planted, and the share in
+    /// which the faint disk is found.
+    static func truth(_ cube: MemoryCube, at threshold: Double) async throws -> (withFalse: Double, faintFound: Double) {
+        var o = options
+        o.minimumRelativeIntensity = threshold
+        let all = try await BraggDisks.detectAll(in: cube, kernel: kernel(), options: o)
+        var withFalse = 0, found = 0
+        for (k, peaks) in all.peaks.enumerated() {
+            let place = faintPlace(column: k % scanColumns)
+            func near(_ p: BraggPeak, _ q: (Double, Double)) -> Bool { hypot(p.row - q.0, p.column - q.1) < 2 }
+            if peaks.contains(where: { near($0, place) }) { found += 1 }
+            if peaks.contains(where: { p in !near(p, place) && !(strong + [(24, 24)]).contains { near(p, $0) } }) { withFalse += 1 }
+        }
+        return (Double(withFalse) / Double(all.peaks.count), Double(found) / Double(all.peaks.count))
+    }
+
+    /// Many counts: the faint disk is far above the noise and below py4DSTEM's 0.005, which loses it. Few counts: 0.005 is in the
+    /// noise. The measured threshold is right for both. Up to 15 % of the patterns may hold a false maximum, not 5 %: in this
+    /// small pattern a noise maximum often has another one near its place in a neighbour by chance (LIMITS of the file header).
+    @Test func theMeasuredThresholdKeepsFaintDisksAndLeavesTheNoise() async throws {
+        let bright = try Self.scan(counts: 1e6, background: 0.002, faint: 0.003)
+        let low = try await BraggThreshold.measure(in: bright, kernel: Self.kernel(), options: Self.options)
+        let t = try #require(low.value)
+        let atLow = try await Self.truth(bright, at: t), fixed = try await Self.truth(bright, at: 0.005)
+        #expect(t < 0.003 && atLow.faintFound == 1 && fixed.faintFound < 0.1, "\(t) \(atLow) \(fixed)")
+        #expect(atLow.withFalse < 0.15, "\(t) \(atLow)")
+
+        let dim = try Self.scan(counts: 300, background: 0.05, faint: 0.05)
+        let high = try await BraggThreshold.measure(in: dim, kernel: Self.kernel(), options: Self.options)
+        let u = try #require(high.value)
+        let atHigh = try await Self.truth(dim, at: u), noisy = try await Self.truth(dim, at: 0.005)
+        #expect(u > 0.005 && atHigh.withFalse < 0.15 && noisy.withFalse > 0.5, "\(u) \(atHigh) \(noisy)")
+        #expect(atHigh.faintFound == 1)
+        #expect(try #require(high.atGivenThreshold).unrepeatedShare > 0.5)
+
+        // All positions with two neighbours in their run, and again the same.
+        #expect(low.patternCount == 12 * 4 * 3)
+        #expect(try await BraggThreshold.measure(in: bright, kernel: Self.kernel(), options: Self.options) == low)
+        // The other precision, whose maxima agree to about 1e-5 of the beam.
+        var single = Self.options
+        single.precision = .single
+        let again = try #require(try await BraggThreshold.measure(in: bright, kernel: Self.kernel(), options: single).value)
+        #expect(abs(again - t) < 0.02 * t, "\(again) against \(t)")
+    }
+
+    /// A blank frame is not judged, and its neighbours are judged by the other side.
+    @Test func blankFramesAreLeftOut() async throws {
+        let cube = try Self.scan(counts: 1e6, background: 0.002, faint: 0.003)
+        var values = cube.values
+        let n = Self.size * Self.size
+        for k in stride(from: 0, to: Self.scanRows * Self.scanColumns, by: 14) { values.replaceSubrange((k + 1) * n..<(k + 2) * n, with: repeatElement(0, count: n)) }
+        let holed = try MemoryCube(shape: cube.shape, values: values)
+        let measured = try await BraggThreshold.measure(in: holed, kernel: Self.kernel(), options: Self.options)
+        let whole = try await BraggThreshold.measure(in: cube, kernel: Self.kernel(), options: Self.options)
+        #expect(measured.patternCount == whole.patternCount - 24)
+        let a = try #require(measured.value), b = try #require(whole.value)
+        #expect(abs(a - b) < 0.3 * b, "\(a) against \(b)")
+    }
+
+    @Test func badSettingsAndACancelledCallThrow() async throws {
+        let cube = try ScanResultTests.cube()
+        for change: (inout BraggThreshold.Settings) -> Void in [
+            { $0.unrepeatedShare = 0 }, { $0.unrepeatedShare = 1 }, { $0.unrepeatedShare = .nan }, { $0.patternCount = 0 },
+            { $0.range = 0...0.03 }, { $0.range = 0.001...(.infinity) }
+        ] {
+            var settings = BraggThreshold.Settings()
+            change(&settings)
+            await #expect(throws: CuboBraggError.self) {
+                try await BraggThreshold.measure(in: cube, kernel: ScanResultTests.kernel(), options: ScanResultTests.options, settings: settings)
+            }
+        }
+        await #expect(throws: CancellationError.self) {
+            try await BraggThreshold.measure(in: cube, kernel: ScanResultTests.kernel(), options: ScanResultTests.options, isCancelled: { true })
+        }
+        await #expect(throws: CuboBraggError.self) {
+            try await BraggThreshold.measure(in: cube, kernel: DetectorImage(detectorRows: 8, detectorColumns: 8, values: [Double](repeating: 0, count: 64), path: .cpu))
+        }
+    }
+}
+
+private extension BraggThreshold.Point {
+    func with(threshold: Double) -> Self { Self(threshold: threshold, unrepeatedShare: unrepeatedShare, disksPerPattern: disksPerPattern) }
+}
+
+/// SplitMix64: the same scans on every run.
+private struct Seeded: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+}
