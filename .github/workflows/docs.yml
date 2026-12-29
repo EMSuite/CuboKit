@@ -29,6 +29,8 @@ env:
 
 jobs:
   build:
+    # Not on a pull request into `integration` (INTEGRATION in ci.yml's header); by hand and into `main` as before.
+    if: github.event_name != 'pull_request' || github.base_ref != 'integration'
     runs-on: macos-26
     timeout-minutes: 60
     steps:
