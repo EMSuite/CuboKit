@@ -1,3 +1,4 @@
+import CuboCore
 import CuboPtycho
 import Foundation
 import Testing
@@ -39,5 +40,41 @@ struct PtychoSingleBench {
         print(String(format: "PTYCHOBENCH %dx%d 2 iterations x 49: Double median %.1f ms best %.1f ms | single median %.1f ms best %.1f ms | errors %.4f %.4f",
                      rows, columns, double.median, double.best, single.median, single.best,
                      double.result.errors.last!, single.result.errors.last!))
+    }
+
+    /// The amplitudes in one Double array, held as Float32, and made again in every iteration (CuboKit#101): the pass that makes them
+    /// and one iteration, on a 32 x 32 scan of 128 x 128 patterns in memory. A file adds the time to read it.
+    @Test func heldAndStreamedAmplitudes() async throws {
+        let scan = 32, d = 128, n = d * d, count = scan * scan
+        let values = (0..<count * n).map { Float(5 + 4 * sin(Double($0 % 977) / 31)) }
+        let cube = try MemoryCube(shape: CubeShape(scanRows: scan, scanColumns: scan, detectorRows: d, detectorColumns: d), values: values)
+        let probe = try PtychographyArray(rows: d, columns: d, real: (0..<n).map { k in
+            let r = Double(min(k / d, d - k / d)), c = Double(min(k % d, d - k % d)); return exp(-(r * r + c * c) / 400)
+        }, imaginary: [Double](repeating: 0, count: n))
+        let size = 2 * d + 64, object = try PtychographyArray(rows: size, columns: size, real: [Double](repeating: 1, count: size * size),
+                                                              imaginary: [Double](repeating: 0, count: size * size))
+        let positions = (0..<count).map { PtychographyPosition(row: 70 + Double($0 / scan) * 4.3, column: 70 + Double($0 % scan) * 4.7) }
+        func best(_ body: () async throws -> Void) async throws -> Double {
+            var least = Double.infinity
+            for _ in 0..<4 {
+                let start = DispatchTime.now().uptimeNanoseconds
+                try await body(); least = min(least, Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6)
+            }
+            return least
+        }
+        for (name, shift) in [("bilinear", PtychographyShift.bilinear), ("spline", .cubicSpline)] {
+            let origins = PtychographyOrigins.uniform(row: 64.3, column: 63.6)
+            let array = try await best { _ = try await PtychographyPreparation.amplitudes(from: cube, origins: origins, shift: shift) }
+            let pass = try await best { _ = try await PtychographyPreparation.amplitudeStream(from: cube, origins: origins, shift: shift, memoryLimit: 0) }
+            var iteration = [Double]()
+            for memoryLimit in [Int.max, 0] {
+                let stream = try await PtychographyPreparation.amplitudeStream(from: cube, origins: origins, shift: shift, memoryLimit: memoryLimit)
+                iteration.append(try await best {
+                    _ = try await SingleslicePtychography.reconstructSingle(amplitudes: stream, positions: positions, object: object, probe: probe, iterations: 1)
+                })
+            }
+            print(String(format: "PTYCHOSTREAM %@ 1024 x 128x128, best of 4: Double array %.0f ms, Float32 pass %.0f ms | iteration held %.0f ms, streamed %.0f ms",
+                         name, array, pass, iteration[0], iteration[1]))
+        }
     }
 }

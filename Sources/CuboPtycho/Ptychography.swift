@@ -295,7 +295,7 @@ public enum SingleslicePtychography {
             var psr = pr, psi = pi
             fft.transform(&psr,&psi,inverse:false)
             let spectrum = (re: psr, im: psi), scanned = currentPositions
-            try batches.run(isCancelled: isCancelled, transform: { pattern, slot, worker in
+            try batches.run(check: { try checkCancelled(isCancelled) }, transform: { pattern, slot, worker in
                 let centre = nearestPixel(scanned[pattern])
                 let srp = sr.pointer + slot*stride, sip = si.pointer + slot*stride, frp = fr.pointer + slot*stride, fip = fi.pointer + slot*stride
                 let miss = residual.pointer + slot*stride, work = scratch.pointer + (fft.usesDFT ? worker*4*n : 0)
@@ -402,7 +402,7 @@ private func positionUpdate(before: ([Double], [Double]), after: ([Double], [Dou
     let patches = PatchIndices(slots: 3 * batches.workers, rows: rows, columns: columns, objectRows: objectRows, objectColumns: objectColumns)
     defer { waves.free(); scratch.free(); normal.free(); patches.free() }
     let rowFrequency = (0..<rows).map { frequency($0, rows) }, columnFrequency = (0..<columns).map { frequency($0, columns) }
-    try batches.run(isCancelled: isCancelled, transform: { pattern, _, worker in
+    try batches.run(check: { try checkCancelled(isCancelled) }, transform: { pattern, _, worker in
         let centre = nearestPixel(positions[pattern])
         let sr = waves.pointer + 8 * stride * worker, si = sr + stride, work = scratch.pointer + (fft.usesDFT ? worker * 4 * n : 0)
         probeSpectrum.0.withUnsafeBufferPointer { re in probeSpectrum.1.withUnsafeBufferPointer { im in

@@ -36,14 +36,17 @@ package struct PositionBatches: Sendable {
     }
 
     /// Calls `transform(position, slot, worker)` for every position of a batch, concurrently (a worker runs one at a time, a slot
-    /// belongs to one position), then `add(positions, part)` for every part, concurrently, then goes to the next batch.
-    /// `isCancelled` is asked on the caller's thread before each batch.
-    package func run(isCancelled: (() -> Bool)?, transform: @Sendable (_ position: Int, _ slot: Int, _ worker: Int) -> Void,
+    /// belongs to one position; all positions, or those of `positions`), then `add(positions, part)` for every part, concurrently,
+    /// then goes to the next batch.
+    /// `check` is called on the caller's thread before each batch and stops the pass by throwing.
+    package func run(_ positions: Range<Int>? = nil, check: () throws -> Void,
+                     transform: @Sendable (_ position: Int, _ slot: Int, _ worker: Int) -> Void,
                      parts: Int, add: @Sendable (_ positions: Range<Int>, _ part: Int) -> Void) throws {
-        var first = 0
-        while first < count {
-            try checkCancelled(isCancelled)
-            let batch = first..<min(first + size, count)
+        let positions = positions ?? 0..<count
+        var first = positions.lowerBound
+        while first < positions.upperBound {
+            try check()
+            let batch = first..<min(first + size, positions.upperBound)
             let next = Atomic<Int>(batch.lowerBound)
             DispatchQueue.concurrentPerform(iterations: min(workers, batch.count)) { worker in
                 while true {
@@ -106,6 +109,14 @@ struct PatchIndices: @unchecked Sendable {
         for r in 0..<rows { objectRow[slot * rows + r] = wrapped(row + (r < (rows + 1) / 2 ? r : r - rows), objectRows) }
         for c in 0..<columns {
             objectColumn[slot * columns + c] = wrapped(column + (c < (columns + 1) / 2 ? c : c - columns), objectColumns)
+        }
+    }
+    /// Calls `body` with every probe pixel of the patch and the object pixel under it.
+    @inline(__always) func forEachPixel(slot: Int, _ body: (_ probe: Int, _ object: Int) -> Void) {
+        let rowOf = rowPointer(slot: slot), columnOf = columnPointer(slot: slot)
+        for r in 0..<rows {
+            let base = r * columns, rowStart = rowOf[r] * objectColumns
+            for c in 0..<columns { body(base + c, rowStart + columnOf[c]) }
         }
     }
     func rowPointer(slot: Int) -> UnsafePointer<Int> { UnsafePointer(objectRow + slot * rows) }
@@ -178,5 +189,112 @@ extension UpdateSums {
                 }
             }
         }
+    }
+}
+
+/// The sums of the engines with several layers, and what every position of a batch adds to them. A layer is a slice, with an object
+/// plane of its own, or a probe state, all of which add to the one plane in the order of the states.
+struct LayeredSums: Sendable {
+    let layers: Int, planes: Int, probes: Int, count: Int, planeCount: Int
+    let batches: PositionBatches, patches: PatchIndices
+    private let stride: Int
+    /// The object gradient and probe intensity of every plane, the gradient of every probe and the object intensity.
+    let objectRe: OwnedBuffer<Double>, objectIm: OwnedBuffer<Double>, weight: OwnedBuffer<Double>
+    let probeRe: OwnedBuffer<Double>, probeIm: OwnedBuffer<Double>, objectIntensity: OwnedBuffer<Double>
+    private let terms: OwnedBuffer<Double>, scratch: OwnedBuffer<Double>, scratchCount: Int, error: OwnedBuffer<Double>
+
+    init(positions: Int, layers: Int, planes: Int, probes: Int, rows: Int, columns: Int, objectRows: Int, objectColumns: Int, scratch: Bool) {
+        self.layers = layers; self.planes = planes; self.probes = probes
+        count = rows * columns; planeCount = objectRows * objectColumns; stride = PositionBatches.stride(count)
+        let grids = Terms.grids(layers: layers, probes: probes)
+        batches = PositionBatches(count: positions, bytesPerPosition: Self.bytesPerPosition(layers: layers, probes: probes, count: count))
+        patches = PatchIndices(slots: batches.size, rows: rows, columns: columns, objectRows: objectRows, objectColumns: objectColumns)
+        objectRe = .init(planes * planeCount); objectIm = .init(planes * planeCount); weight = .init(planes * planeCount)
+        probeRe = .init(probes * count); probeIm = .init(probes * count); objectIntensity = .init(count)
+        terms = .init(batches.size * grids * stride); error = .init(1)
+        scratchCount = scratch ? 4 * count : 0; self.scratch = .init(scratchCount * batches.workers)
+    }
+    /// The terms of one position and a transform's scratch, for grids of `count` pixels.
+    static func bytesPerPosition(layers: Int, probes: Int, count: Int) -> Int {
+        (Terms.grids(layers: layers, probes: probes) + 4) * count * MemoryLayout<Double>.stride
+    }
+    /// The bytes of the buffers of a batch.
+    var batchBytes: Int { (terms.count + scratch.count) * MemoryLayout<Double>.stride }
+    func free() {
+        for b in [objectRe, objectIm, weight, probeRe, probeIm, objectIntensity, terms, scratch, error] { b.free() }
+        patches.free()
+    }
+
+    /// What one position adds, each a grid of the probe's size: to its layers' object planes, to the probes, to the object intensity
+    /// and to the error.
+    struct Terms {
+        fileprivate let base: UnsafeMutablePointer<Double>, stride: Int, layers: Int, probes: Int
+        /// The transform's scratch of the worker.
+        let scratch: UnsafeMutablePointer<Double>
+        fileprivate static func grids(layers: Int, probes: Int) -> Int { 3 * layers + 2 * probes + 2 }
+        func objectRe(_ layer: Int) -> UnsafeMutablePointer<Double> { base + 3 * layer * stride }
+        func objectIm(_ layer: Int) -> UnsafeMutablePointer<Double> { base + (3 * layer + 1) * stride }
+        func weight(_ layer: Int) -> UnsafeMutablePointer<Double> { base + (3 * layer + 2) * stride }
+        func probeRe(_ probe: Int) -> UnsafeMutablePointer<Double> { base + (3 * layers + 2 * probe) * stride }
+        func probeIm(_ probe: Int) -> UnsafeMutablePointer<Double> { base + (3 * layers + 2 * probe + 1) * stride }
+        var objectIntensity: UnsafeMutablePointer<Double> { base + (3 * layers + 2 * probes) * stride }
+        var error: UnsafeMutablePointer<Double> { base + (3 * layers + 2 * probes + 1) * stride }
+    }
+    private func terms(slot: Int, worker: Int) -> Terms {
+        Terms(base: terms.pointer + slot * Terms.grids(layers: layers, probes: probes) * stride, stride: stride, layers: layers,
+              probes: probes, scratch: scratch.pointer + worker * scratchCount)
+    }
+
+    /// One iteration: `transform` sets the patch of `slot` and fills its terms for every position, from the object's samples; the terms
+    /// are added up in scan order. Returns the summed error.
+    func iterate(object: ([Double], [Double]), check: () throws -> Void,
+                 transform: @Sendable (_ position: Int, _ slot: Int, _ terms: Terms, _ objectRe: UnsafePointer<Double>,
+                                       _ objectIm: UnsafePointer<Double>) -> Void) throws -> Double {
+        for b in [objectRe, objectIm, weight, probeRe, probeIm, objectIntensity, error] { b.zero() }
+        let objectParts = batches.parts(of: patches.objectRows), probeParts = batches.parts(of: patches.rows)
+        try batches.run(check: check, transform: { position, slot, worker in
+            object.0.withUnsafeBufferPointer { re in object.1.withUnsafeBufferPointer { im in
+                transform(position, slot, terms(slot: slot, worker: worker), re.baseAddress!, im.baseAddress!)
+            } }
+        }, parts: objectParts + probeParts + 1, add: { batch, part in
+            if part < objectParts {
+                let strip = PositionBatches.rows(part, of: objectParts, length: patches.objectRows)
+                for slot in 0..<batch.count { addToObject(slot: slot, strip: strip) }
+            } else if part < objectParts + probeParts {
+                let strip = PositionBatches.rows(part - objectParts, of: probeParts, length: patches.rows)
+                for slot in 0..<batch.count { addToProbes(slot: slot, strip: strip) }
+            } else {      // one running sum over every pixel, as the loop over the positions has it
+                var sum = error.pointer[0]
+                for slot in 0..<batch.count {
+                    let term = terms(slot: slot, worker: 0).error
+                    for k in 0..<count { sum += term[k] }
+                }
+                error.pointer[0] = sum
+            }
+        })
+        return error.pointer[0]
+    }
+
+    private func addToObject(slot: Int, strip: Range<Int>) {
+        let term = terms(slot: slot, worker: 0), rowOf = patches.rowPointer(slot: slot), columnOf = patches.columnPointer(slot: slot)
+        for layer in 0..<layers {
+            let first = planes == 1 ? 0 : layer * planeCount
+            for r in 0..<patches.rows where strip.contains(rowOf[r]) {
+                let base = r * patches.columns, rowStart = first + rowOf[r] * patches.objectColumns
+                let tr = term.objectRe(layer) + base, ti = term.objectIm(layer) + base, tw = term.weight(layer) + base
+                let gr = objectRe.pointer + rowStart, gi = objectIm.pointer + rowStart, w = weight.pointer + rowStart
+                for c in 0..<patches.columns { let j = columnOf[c]; gr[j] += tr[c]; gi[j] += ti[c]; w[j] += tw[c] }
+            }
+        }
+    }
+
+    private func addToProbes(slot: Int, strip: Range<Int>) {
+        let term = terms(slot: slot, worker: 0), pixels = strip.lowerBound * patches.columns ..< strip.upperBound * patches.columns
+        for probe in 0..<probes {
+            let tr = term.probeRe(probe), ti = term.probeIm(probe), gr = probeRe.pointer + probe * count, gi = probeIm.pointer + probe * count
+            for k in pixels { gr[k] += tr[k]; gi[k] += ti[k] }
+        }
+        let intensity = term.objectIntensity, sum = objectIntensity.pointer
+        for k in pixels { sum[k] += intensity[k] }
     }
 }
