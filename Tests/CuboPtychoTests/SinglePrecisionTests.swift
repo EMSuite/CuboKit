@@ -128,10 +128,6 @@ import CuboPtycho
                                                         iterations: 3, precision: precision, isCancelled: { polls += 1; return polls > 3 })
             }
         }
-        #expect(throws: PtychographyError.invalidInput) {
-            try SingleslicePtychography.reconstruct(amplitudes: s.amplitudes, positions: s.positions, object: s.object, probe: s.probe,
-                                                    iterations: 1, positionCorrection: PtychographyPositionCorrection(), precision: .single)
-        }
         // a 14-pixel detector is a length vDSP's DFT does not take: since CuboKit#9 it runs (Bluestein), it is not refused
         let small = try PtychographyArray(rows: 14, columns: 14, real: [Double](repeating: 0.1, count: 196), imaginary: [Double](repeating: 0, count: 196))
         let ran = try SingleslicePtychography.reconstruct(amplitudes: [Double](repeating: 1, count: 196), positions: [PtychographyPosition(row: 4, column: 4)],

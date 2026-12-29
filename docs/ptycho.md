@@ -6,7 +6,7 @@ Public Sendable numerical values only; no app types, settings, provenance or UI.
 
 `PtychographyProbe.build` supports defocus, two-fold astigmatism and C30
 probe terms (and, from 0.6.0, the higher-order terms below), with py4DSTEM's sign/azimuth/aperture convention. `SingleslicePtychography`
-uses full-batch complex-object gradient descent, fixed positions, periodic object
+uses full-batch complex-object gradient descent, fixed or corrected positions, periodic object
 patches and the reference object amplitude constraint (switchable, below). Coherence envelopes and the Fourier-amplitude and aberration-fitting
 constraints are absent; position correction is described in its section below (0.5.0). Preprocessing, the mixed-state and the multislice engines and the
 aperture and support constraints are described in the sections below (0.5.0).
@@ -167,7 +167,7 @@ iteration's error is infinite); `zeroFarFieldPixelError: .reference` (default) d
 single-slice and multislice engines give `measured^2` there in py4DSTEM too (the phase of zero is 0). Tested on a probe of ones on ones
 (an exact power-of-two transform).
 
-## Position correction (single-slice engine, 0.5.0)
+## Position correction (single-slice engine, 0.5.0; in Float32 and on Metal later)
 
 `positionCorrection: PtychographyPositionCorrection?` (nil = py4DSTEM's `fix_positions=True`) ports `_position_correction`, `positions_step_size`,
 `max_position_update_distance`, `max_position_total_distance` and the centre-of-mass constraint of the positions. One iteration is one batch
@@ -186,7 +186,20 @@ probe because the one-pixel finite difference is useless for the strongly aberra
 limits, the centre-of-mass constraint, fixed probe. Measured: positions 6.2e-7 px, object, probe and errors 4e-7 (tolerance 2e-6). py4DSTEM's
 estimate is only good near the truth: an exact-object, frozen-object case moves the mean distance to the data's positions from 0.230 to
 0.124 px in one iteration (kit and py4DSTEM agree to 6e-8); from a rough object the positions drift (up to 1.5 px in four iterations), in the reference
-and here alike.
+and here alike. On the usual starting object of ones a step to the next pixel changes almost nothing, the 2 x 2 matrix is nearly singular and the
+moves are arbitrary (up to 73 px in one iteration on the scene of `SinglePrecisionTests`, in Double). So reconstruct without a correction first and
+pass the object and probe on, or set `maxUpdateDistance`.
+
+In Float32 (`reconstructSingle`, or `precision: .single`; on the CPU, on Metal, and from an amplitude stream): the same steps, with the positions in
+Double. Three things differ in the arithmetic. The updated object read one row further is subtracted from the old one before the transform, not
+the far fields after it, because their rounding would weigh as much as a small change. The sums over the detector are added in Float32 along a line
+and in Double across the lines. The intensities are multiplied by a power of two near one over their mean, because their squares would leave the
+range of Float32 for amplitudes below about 1e-9 or above about 1e9. The same pins hold at the same tolerance: measured 5.5e-7 px on the CPU. A second pass
+over the amplitudes is needed in every iteration, which about doubles its time (1.9 to 2.2 times on the CPU for 64 x 64 to 165 x 165, Linux); a
+stream that is not held reads the cube twice.
+Against the Double path the positions agree to 1e-6 px after three iterations where the object has detail in every direction. Where it has little in
+some direction the matrix is badly conditioned and the rounding grows with it: up to 8e-5 px on a smooth object that moves positions by up to 4 px (tested
+at 1e-3). The Double path is as sensitive to its input there.
 
 ## Odd and non-square sizes (0.5.0)
 

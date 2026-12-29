@@ -36,4 +36,8 @@ not what this path needs, so the path throws `CuboVirtualError.metal` there. It 
 the Double path as long as no far field vanishes up to rounding. From an object of ones it does outside the aperture, and the reconstructions
 of the three paths then differ visibly.
 
+To refine the scan positions pass a ``PtychographyPositionCorrection`` to `reconstruct` or `reconstructSingle`. An object of ones tells
+nothing about where a position lies: reconstruct without the correction first and start again from that object and probe, or set
+`maxUpdateDistance`.
+
 What the module does and does not provide is listed in <doc:Scope>.

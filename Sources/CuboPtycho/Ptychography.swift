@@ -71,7 +71,7 @@ public struct PtychographyPositionCorrection: Sendable, Equatable {
         self.rowSampling = rowSampling; self.columnSampling = columnSampling; self.constrainCenterOfMass = constrainCenterOfMass
     }
     /// The two distances in pixels, validated; `nil` when the settings are invalid.
-    fileprivate func pixelDistances() -> (update: Double, total: Double)? {
+    func pixelDistances() -> (update: Double, total: Double)? {
         guard stepSize.isFinite else { return nil }
         let needsSampling = maxUpdateDistance != nil || maxTotalDistance != nil
         var scale = 1.0
@@ -239,7 +239,6 @@ public enum SingleslicePtychography {
                                    isCancelled: (() -> Bool)? = nil,
                                    progress: ((_ completed: Int, _ total: Int) -> Void)? = nil) throws -> Result {
         if precision == .single {
-            guard positionCorrection == nil else { throw PtychographyError.invalidInput }
             guard amplitudes.allSatisfy({ $0.isFinite && $0 >= 0 }) else { throw PtychographyError.invalidInput }
             return try reconstructSingle(
                 amplitudes: amplitudes.map { Float($0) }, positions: positions, object: object, probe: probe,
@@ -248,7 +247,7 @@ public enum SingleslicePtychography {
                 fixProbeCenterOfMass: fixProbeCenterOfMass, constrainProbeAmplitude: constrainProbeAmplitude,
                 probeAmplitudeRelativeRadius: probeAmplitudeRelativeRadius, probeAmplitudeRelativeWidth: probeAmplitudeRelativeWidth,
                 fixProbeAperture: fixProbeAperture, probeSupportMask: probeSupportMask,
-                errorNormalization: errorNormalization, isCancelled: isCancelled, progress: progress)
+                errorNormalization: errorNormalization, positionCorrection: positionCorrection, isCancelled: isCancelled, progress: progress)
         }
         let n = probe.real.count, count = positions.count
         guard count > 0, count <= Int.max / n, amplitudes.count == count*n,
@@ -274,7 +273,6 @@ public enum SingleslicePtychography {
         var pr = probe.real, pi = probe.imaginary
         var errors = [Double]()
         var currentPositions = positions
-        let initialMean = (positions.reduce(0) { $0 + $1.row } / Double(count), positions.reduce(0) { $0 + $1.column } / Double(count))
         let rows = probe.rows, columns = probe.columns, objectCount = object.rows * object.columns
         // per position: the shifted probe, the far field, the residual and the transform's scratch
         // (with a position correction, whose own batches come on top, each takes half of the limit)
@@ -376,8 +374,7 @@ public enum SingleslicePtychography {
             // py4DSTEM does not gate the support mask on fix_probe
             if let mask = probeSupportMask { supportConstraint(&pr,&pi,mask:mask) }
             if let correction = positionCorrection, correction.constrainCenterOfMass {
-                let mean = (currentPositions.reduce(0) { $0 + $1.row } / Double(count), currentPositions.reduce(0) { $0 + $1.column } / Double(count))
-                currentPositions = currentPositions.map { PtychographyPosition(row: $0.row - (mean.0 - initialMean.0), column: $0.column - (mean.1 - initialMean.1)) }
+                currentPositions = recentred(currentPositions, to: positions)
             }
             errors.append(error.pointer[0]/intensity)
             progress?(iteration + 1, iterations)
@@ -443,6 +440,14 @@ private func positionUpdate(before: ([Double], [Double]), after: ([Double], [Dou
         let out = normal.pointer + 5 * pattern
         out[0] = axx; out[1] = axy; out[2] = ayy; out[3] = bx; out[4] = by
     }, parts: 0, add: { _, _ in })
+    return try movedPositions(normal, positions: positions, initial: initial, stepSize: stepSize, limits: limits)
+}
+
+/// The positions after one step of the correction. `normal` holds five sums over the detector for every position: with the changes
+/// `dr` and `dc` of the intensity when the object patch is read one row (column) further and the difference `e` of the measured and the
+/// computed intensity, `dr dr`, `dr dc`, `dc dc`, `dr e` and `dc e`.
+func movedPositions(_ normal: OwnedBuffer<Double>, positions: [PtychographyPosition], initial: [PtychographyPosition], stepSize: Double,
+                    limits: (update: Double, total: Double)) throws -> [PtychographyPosition] {
     var out = positions
     for pattern in positions.indices {
         let position = positions[pattern], sums = normal.pointer + 5 * pattern
@@ -465,6 +470,15 @@ private func positionUpdate(before: ([Double], [Double]), after: ([Double], [Dou
         out[pattern] = PtychographyPosition(row: row, column: column)
     }
     return out
+}
+
+/// The positions shifted together so that their mean is that of `initial`.
+func recentred(_ positions: [PtychographyPosition], to initial: [PtychographyPosition]) -> [PtychographyPosition] {
+    func mean(_ p: [PtychographyPosition]) -> (Double, Double) {
+        (p.reduce(0) { $0 + $1.row } / Double(p.count), p.reduce(0) { $0 + $1.column } / Double(p.count))
+    }
+    let now = mean(positions), start = mean(initial)
+    return positions.map { PtychographyPosition(row: $0.row - (now.0 - start.0), column: $0.column - (now.1 - start.1)) }
 }
 
 /// The probe's spectrum times `exp(-2 pi i (f_r dr + f_c dc))`, a product of a row and a column ramp.
