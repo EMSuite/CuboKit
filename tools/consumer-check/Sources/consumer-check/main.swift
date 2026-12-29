@@ -728,10 +728,11 @@ do {
     }
     let originSource = try MemoryCube(shape: CubeShape(scanRows: 4, scanColumns: 4, detectorRows: 20, detectorColumns: 20), values: planted)
     let originMap = try await OriginMeasurement.measure(of: originSource, radius: 5, estimator: .iteratedWindow(), path: .cpu)
-    let sensitivity = try await OriginMeasurement.windowSensitivity(of: originSource, radius: 5)
+    let smoothedMap = try await OriginMeasurement.measure(of: originSource, radius: 5, estimator: .iteratedWindow(seed: .smoothedPeak))
+    let sensitivity = try await OriginMeasurement.windowSensitivity(of: originSource, radius: 5, seed: .smoothedPeak)
     let originNear = abs(originMap.meanRow - 9.5) < 0.2 && abs(originMap.meanColumn - 9.5) < 0.2
     let estimatorsDiffer = OriginEstimator.py4DSTEM != OriginEstimator.iteratedWindow() && OriginEstimator.iteratedWindow(seed: .brightestDisk) != OriginEstimator.iteratedWindow()
-    check("OriginMeasurement.measure(estimator: .iteratedWindow) and windowSensitivity", originNear && estimatorsDiffer && sensitivity != nil)
+    check("OriginMeasurement.measure(estimator: .iteratedWindow) and windowSensitivity", originNear && abs(smoothedMap.meanRow - 9.5) < 0.2 && estimatorsDiffer && sensitivity != nil)
     let indices: [(Int, Int)] = [(-2, -2), (-2, 1), (-1, 2), (0, 1), (1, -1), (1, 2), (2, 0), (2, 2), (-1, -1)]
     var lattice: [LatticePeak] = []
     for (h, k) in indices {
