@@ -57,27 +57,31 @@ import Testing
     }
 
     /// Patches that wrap around the edges of an object that is not square, under detectors that are not square either. The data are the
-    /// far fields of an object with detail in every direction, taken up to 0.3 pixels from where the positions start.
+    /// far fields of an object with detail in every direction, taken up to 0.3 pixels from where the positions start. The centres reach the
+    /// object's last row and column, from which a step goes back to the first, and one lies outside. The updated object passes the
+    /// amplitude cap in places, so the correction must come before it.
     @Test(arguments: paths, PositionBatchesTests.detectors) func patchesWrap(path: ComputePath, detector: (Int, Int)) throws {
         let (rows, columns) = detector, objectRows = 53, objectColumns = 61, n = rows * columns, fft = FFT2D(rows: rows, columns: columns)
         func object(_ contrast: Double) throws -> PtychographyArray {
             let phase = (0..<objectRows * objectColumns).map { (j: Int) -> Double in
-                let r = 2 * Double.pi * Double(j / objectColumns) / Double(objectRows), c = 2 * Double.pi * Double(j % objectColumns) / Double(objectColumns)
+                let row: Int = j / objectColumns, column: Int = j % objectColumns
+                let r: Double = 2 * Double.pi * Double(row) / Double(objectRows), c: Double = 2 * Double.pi * Double(column) / Double(objectColumns)
                 let first: Double = sin(7 * r) * cos(5 * c), second: Double = sin(4 * r - 9 * c)
                 return contrast * (first + 0.6 * second)
             }
-            return try PtychographyArray(rows: objectRows, columns: objectColumns, real: phase.map { 0.9 * cos($0) }, imaginary: phase.map { 0.9 * sin($0) })
+            return try PtychographyArray(rows: objectRows, columns: objectColumns, real: phase.map { cos($0) }, imaginary: phase.map { sin($0) })
         }
         let truth = try object(0.6), probe = try PositionBatchesTests.scene(detector).probe
         var amplitudes = [Double](), positions = [PtychographyPosition]()
         for index in 0..<30 {
-            let row = 9 * (index / 6), column = 10 * (index % 6)
-            positions.append(PtychographyPosition(row: Double(row) + 0.3 * sin(Double(index)), column: Double(column) + 0.3 * cos(Double(2 * index))))
+            let row = 13 * (index / 6) - (index == 29 ? objectRows : 0), column = 12 * (index % 6)
+            let rowError: Double = 0.3 * sin(Double(index)), columnError: Double = 0.3 * cos(Double(2 * index))
+            positions.append(PtychographyPosition(row: Double(row) + rowError, column: Double(column) + columnError))
             var re = [Double](repeating: 0, count: n), im = re
             for k in 0..<n {
                 let r = k / columns, c = k % columns
-                let or = (row + (r < (rows + 1) / 2 ? r : r - rows) + objectRows) % objectRows
-                let oc = (column + (c < (columns + 1) / 2 ? c : c - columns) + objectColumns) % objectColumns
+                let dr: Int = r < (rows + 1) / 2 ? r : r - rows, dc: Int = c < (columns + 1) / 2 ? c : c - columns
+                let or: Int = (row + dr + 2 * objectRows) % objectRows, oc: Int = (column + dc + objectColumns) % objectColumns
                 let a = truth.real[or * objectColumns + oc], b = truth.imaginary[or * objectColumns + oc]
                 re[k] = probe.real[k] * a - probe.imaginary[k] * b; im[k] = probe.real[k] * b + probe.imaginary[k] * a
             }
@@ -91,9 +95,48 @@ import Testing
         #expect(difference < 2e-5)
         SinglePrecisionTests.expectAgreement(reference, result, errors: 1e-4)
         func distanceToTheData(_ all: [PtychographyPosition]) -> Double {
-            all.map { hypot($0.row - $0.row.rounded(), $0.column - $0.column.rounded()) }.reduce(0, +) / Double(all.count)
+            var sum = 0.0
+            for p in all { sum += hypot(p.row - p.row.rounded(), p.column - p.column.rounded()) }
+            return sum / Double(all.count)
         }
         #expect(distanceToTheData(result.positions) < 0.5 * distanceToTheData(positions))
+    }
+
+    /// The constraints of the probe go on as without a correction.
+    @Test(arguments: paths) func theProbeConstraintsStay(path: ComputePath) throws {
+        let s = try Self.scene(), correction = PtychographyPositionCorrection(constrainCenterOfMass: true)
+        let reference = try SingleslicePtychography.reconstruct(
+            amplitudes: s.amplitudes, positions: s.positions, object: s.object, probe: s.probe, iterations: 2, fixProbeCenterOfMass: true,
+            constrainProbeAmplitude: true, probeAmplitudeRelativeRadius: 0.3, fixProbeAperture: true, positionCorrection: correction)
+        let result = try SingleslicePtychography.reconstructSingle(
+            amplitudes: s.amplitudes.map { Float($0) }, positions: s.positions, object: s.object, probe: s.probe, iterations: 2, fixProbeCenterOfMass: true,
+            constrainProbeAmplitude: true, probeAmplitudeRelativeRadius: 0.3, fixProbeAperture: true, positionCorrection: correction, path: path)
+        #expect(Self.gap(reference.positions, result.positions) < 1e-3)
+        SinglePrecisionTests.expectAgreement(reference, result, errors: 1e-4)
+        #expect(Self.largest(try Self.run(s, nil, correction: correction, iterations: 2).probe.real, reference.probe.real) > 1e-3)
+    }
+
+    /// Nothing to compare: the positions stay.
+    @Test(arguments: paths) func aProbeOfZeros(path: ComputePath) throws {
+        let s = try Self.scene().brighter(by: 0), bright = try Self.scene().amplitudes
+        let dark = Scene(amplitudes: bright, positions: s.positions, object: s.object, probe: s.probe)
+        let result = try Self.run(dark, path, iterations: 1)
+        #expect(Self.gap(dark.positions, result.positions) == 0)
+        #expect(result.object.real.allSatisfy(\.isFinite) && result.probe.real.allSatisfy(\.isFinite))
+    }
+
+    /// The unit of the amplitudes carried by the object in place of the probe.
+    @Test(arguments: paths) func aBrightObject(path: ComputePath) throws {
+        let s = try Self.scene(), factor = 1e12, amplitudes = s.amplitudes.map { $0 * factor }
+        let object = try PtychographyArray(rows: s.object.rows, columns: s.object.columns, real: s.object.real.map { $0 * factor },
+                                           imaginary: s.object.imaginary.map { $0 * factor })
+        let correction = PtychographyPositionCorrection()
+        let reference = try SingleslicePtychography.reconstruct(amplitudes: amplitudes, positions: s.positions, object: object, probe: s.probe, iterations: 1,
+                                                                fixProbe: true, constrainObjectAmplitude: false, positionCorrection: correction)
+        let result = try SingleslicePtychography.reconstructSingle(amplitudes: amplitudes.map { Float($0) }, positions: s.positions, object: object, probe: s.probe,
+                                                                   iterations: 1, fixProbe: true, constrainObjectAmplitude: false, positionCorrection: correction, path: path)
+        #expect(Self.gap(reference.positions, s.positions) > 0.1)
+        #expect(Self.gap(reference.positions, result.positions) < 1e-3)
     }
 
     /// The fourth powers of the amplitudes would leave the range of Float32 at both ends.

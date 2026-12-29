@@ -217,9 +217,14 @@ private final class SingleEngine {
         doubleFFT.transform(&spectrumReal, &spectrumImaginary, inverse: false)
         batches.begin(object: or, oi, spectrum: spectrumReal, spectrumImaginary)
         if correctsPositions {
-            // a power of two near one over the mean intensity of the far fields: it changes the range, not the digits
-            let energy = spectrumReal.reduce(0) { $0 + $1 * $1 } + spectrumImaginary.reduce(0) { $0 + $1 * $1 }
-            let mean = energy / Double(rows * columns)
+            // a power of two near one over the mean intensity of the far fields, taken as the probe's times the object's: it changes the
+            // range, not the digits
+            func meanIntensity(_ re: [Double], _ im: [Double]) -> Double {
+                var sum = 0.0
+                for k in re.indices { sum += re[k] * re[k] + im[k] * im[k] }
+                return sum / Double(re.count)
+            }
+            let mean = meanIntensity(spectrumReal, spectrumImaginary) * meanIntensity(or.doubles, oi.doubles)
             intensityScale = mean.isNormal ? Float(sign: .plus, exponent: min(max(-Int(mean.exponent), -126), 127), significand: 1) : 1
         }
     }
