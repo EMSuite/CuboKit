@@ -118,7 +118,8 @@ enum IteratedWindow {
 
     /// `IteratedWindowSeed.smoothedPeak`: where the block sums, filtered with a Gaussian of sigma = `r` pixels (cut at 4 sigma, zero
     /// outside the detector), are largest: the first such block in raster order, and within it the top of the parabola through it
-    /// and its neighbours. Beside a ring the passes start from the beam's middle only if the start is that close.
+    /// and its neighbours. Beside a ring the passes start from the beam's middle only if the start is that close. NaN when the filtered
+    /// sums overflow: the first infinite block would only say where the overflow begins.
     static func smoothedPeak(_ pat: UnsafeBufferPointer<Float>, rows qy: Int, columns qx: Int, radius r: Float)
         -> (row: Float, column: Float) {
         let b = min(r < 4 ? 1 : max(2, Int(r / 4)), max(qy, qx))   // a block wider than the detector is the detector
@@ -160,6 +161,7 @@ enum IteratedWindow {
         }
         var best = 0
         for k in smooth.indices where smooth[k] > smooth[best] { best = k }
+        guard smooth[best].isFinite else { return (.nan, .nan) }
         /// The middle of block `i` of `n` in pixels, moved to the top of the parabola through it and the blocks `step` before and after.
         func peak(_ i: Int, of n: Int, step: Int, size: Int) -> Float {
             var at = Float(i)
@@ -182,7 +184,9 @@ enum IteratedWindow {
         switch seed {
         case .brightestBlock: break
         case .brightestDisk: (coarseR, coarseC) = brightestDisk(pat, rows: qy, columns: qx, radius: r)
-        case .smoothedPeak: (coarseR, coarseC) = smoothedPeak(pat, rows: qy, columns: qx, radius: r)
+        case .smoothedPeak:
+            (coarseR, coarseC) = smoothedPeak(pat, rows: qy, columns: qx, radius: r)
+            if !(coarseR.isFinite && coarseC.isFinite) { return (.nan, .nan) }
         }
         var by = seed == .brightestBlock ? 0 : qy
         while by < qy {

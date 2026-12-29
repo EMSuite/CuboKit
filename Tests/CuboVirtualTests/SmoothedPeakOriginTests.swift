@@ -197,6 +197,18 @@ import CuboVirtual
         #expect(map.row.values[1].isFinite && map.column.values[1].isFinite)
     }
 
+    /// A pattern so bright that the filter's Float32 sums overflow has no origin, as from the other starts: the first block that
+    /// overflows lies beside the beam, and the passes would settle on the background there.
+    @Test func aPatternTooBrightToSumHasNoOrigin() async throws {
+        let values = (0..<64 * 64).map { k -> Float in
+            let dr = k / 64 - 40, dc = k % 64 - 36
+            return dr * dr + dc * dc <= 25 ? 5e37 : 1
+        }
+        let cube = try MemoryCube(shape: try CubeShape([1, 1, 64, 64]), values: values)
+        let map = try await OriginMeasurement.measure(of: cube, radius: 5, estimator: .iteratedWindow(seed: .smoothedPeak))
+        #expect(map.row.values[0].isNaN && map.column.values[0].isNaN, "\(map.row.values[0]), \(map.column.values[0])")
+    }
+
     /// From a point to a radius far wider than the detector: a finite centre at a bounded cost.
     @Test(arguments: [1e-6, 0.3, 40, 1e3, 8e5]) func everyRadiusGivesACentre(radius: Double) async throws {
         let cube = try Self.cube(beams: [(32, 32)], bragg: 0.5)
