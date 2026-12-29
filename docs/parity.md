@@ -523,9 +523,9 @@ parked for later. Speed against py4DSTEM is in `docs/benchmarks.md`.
   In the iPad Simulator MPSGraph ends the process at its first buffer (iOS 27.2), so the path throws `CuboVirtualError.metal` there. It has
   never run on a real iPad.
 - **Position correction in Float32.** `reconstructSingle(positionCorrection:)` is held to the py4DSTEM pins of the Double path at the same 2e-6
-  (positions in pixels, object, probe, errors), on the CPU (measured 5.5e-7) and on Metal. Against the Double path the positions agree to 2e-5
-  pixels where the two equations of a move are well conditioned (measured 3.1e-6 on the CPU) and to 1e-3 on a smooth object where they are not (8e-5);
-  `docs/ptycho.md` says why.
+  (positions in pixels, object, probe, errors), on the CPU (measured 5.5e-7) and on Metal (7.8e-7). Against the Double path the positions agree
+  to 2e-5 pixels where the two equations of a move are well conditioned (measured 3.1e-6 on the CPU, 4.1e-6 on Metal) and to 1e-3 on a smooth
+  object where they are not (1.0e-4 and 1.7e-4); `docs/ptycho.md` says why. Measured on an Apple Silicon Mac, the CPU also on Linux.
 - **Ptychography in Float32 from an object of ones.** The tolerances above hold as long as no far field vanishes up to rounding. On the usual start,
   a probe with an aperture on an object of ones, the far field outside the aperture is rounding noise, and the projection gives the
   measured amplitude there a phase that is noise too, on every path, the Double one included. The reconstructions then go different

@@ -105,12 +105,16 @@ import Testing
     /// The constraints of the probe go on as without a correction.
     @Test(arguments: paths) func theProbeConstraintsStay(path: ComputePath) throws {
         let s = try Self.scene(), correction = PtychographyPositionCorrection(constrainCenterOfMass: true)
+        // a stripe through the disk is masked, which no other constraint does
+        let rows = s.probe.rows, columns = s.probe.columns
+        let mask = (0..<rows * columns).map { (k: Int) -> Bool in k % columns != 5 }
         let reference = try SingleslicePtychography.reconstruct(
             amplitudes: s.amplitudes, positions: s.positions, object: s.object, probe: s.probe, iterations: 2, fixProbeCenterOfMass: true,
-            constrainProbeAmplitude: true, probeAmplitudeRelativeRadius: 0.3, fixProbeAperture: true, positionCorrection: correction)
+            constrainProbeAmplitude: true, probeAmplitudeRelativeRadius: 0.3, fixProbeAperture: true, probeSupportMask: mask, positionCorrection: correction)
         let result = try SingleslicePtychography.reconstructSingle(
             amplitudes: s.amplitudes.map { Float($0) }, positions: s.positions, object: s.object, probe: s.probe, iterations: 2, fixProbeCenterOfMass: true,
-            constrainProbeAmplitude: true, probeAmplitudeRelativeRadius: 0.3, fixProbeAperture: true, positionCorrection: correction, path: path)
+            constrainProbeAmplitude: true, probeAmplitudeRelativeRadius: 0.3, fixProbeAperture: true, probeSupportMask: mask, positionCorrection: correction, path: path)
+        for row in 0..<rows { #expect(result.probe.real[row * columns + 5] == 0 && result.probe.imaginary[row * columns + 5] == 0) }
         #expect(Self.gap(reference.positions, result.positions) < 1e-3)
         SinglePrecisionTests.expectAgreement(reference, result, errors: 1e-4)
         #expect(Self.largest(try Self.run(s, nil, correction: correction, iterations: 2).probe.real, reference.probe.real) > 1e-3)
@@ -140,7 +144,7 @@ import Testing
     }
 
     /// The fourth powers of the amplitudes would leave the range of Float32 at both ends.
-    @Test(arguments: paths, [1e-9, 1e10]) func anyUnitOfTheAmplitudes(path: ComputePath, brightness: Double) throws {
+    @Test(arguments: paths, [1e-9, 1e10]) func dimAndBrightAmplitudes(path: ComputePath, brightness: Double) throws {
         let s = try Self.scene().brighter(by: brightness)
         let reference = try Self.run(s, nil, iterations: 1), result = try Self.run(s, path, iterations: 1)
         #expect(Self.gap(reference.positions, s.positions) > 0.1)

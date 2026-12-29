@@ -10,7 +10,7 @@ import Testing
 /// `CUBOKIT_FFT_PROBE=1 swift test -c release --filter GraphFFTProbe`. Prints a line per size, forward and inverse: the largest and the
 /// root mean square difference of the first four patterns from the kit's Double transform, relative to the root mean square of the result, for MPSGraph and
 /// for the kit's Float32 transform on the CPU; whether two runs give the same bits; the median time of five runs over the batch.
-@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["CUBOKIT_FFT_PROBE"] != nil, "set CUBOKIT_FFT_PROBE"))
+@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["CUBOKIT_FFT_PROBE"] != nil && !GraphPath.inSimulator, "set CUBOKIT_FFT_PROBE, not in the Simulator"))
 struct GraphFFTProbe {
     static let batch = 32
 

@@ -172,13 +172,13 @@ struct MetalSingleTests {
     }
 }
 
-/// Without a GPU, or in the Simulator, `.metal` says so: it does not end the app and does not run on the CPU instead.
+/// Without a GPU, with one too old, or in the Simulator, `.metal` says so: it does not end the app and does not run on the CPU instead.
 @Suite(.enabled(if: !GraphPath.runs, "this machine has a Metal device"))
 struct NoMetalSingleTests {
     @Test func theErrorIsTyped() throws {
         let s = try SinglePrecisionTests.scene()
-        let expected: CuboVirtualError = GraphPath.inSimulator
-            ? .metal("the Simulator does not run Metal Performance Shaders Graph") : .noMetalDevice
+        var expected = CuboVirtualError.metal("the Simulator does not run Metal Performance Shaders Graph")
+        if !GraphPath.inSimulator, case .failure(let reason) = UsableMetalDevice.shared { expected = reason }
         #expect(throws: expected) {
             try SingleslicePtychography.reconstructSingle(amplitudes: s.amplitudes.map { Float($0) }, positions: s.positions, object: s.object,
                                                           probe: s.probe, path: .metal)

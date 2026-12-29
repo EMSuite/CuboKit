@@ -46,12 +46,12 @@ import Testing
     }
 
     @Test func constructionThrowsTheReasonNotAGenericMetalError() async throws {
+        guard VirtualDiffraction.metalIsAvailable else { return }
         // Larger than half of this machine's memory, by shape alone (no data is allocated: the refusal precedes the read).
         let physical = ProcessInfo.processInfo.physicalMemory
         let values = Int(physical) / 4 / 2 + 1_000_000
         let side = Int(Double(values).squareRoot()) + 1
         let huge = try CubeShape(scanRows: side, scanColumns: side, detectorRows: 1, detectorColumns: 1)
-        if ResidentCube.availability(of: huge) == .unavailable(.noMetalDevice) { return }
         do {
             _ = try await ResidentCube(loading: EmptySource(huge))
             Issue.record("a cube above half of the physical memory must be refused")
@@ -59,8 +59,6 @@ import Testing
             guard case .unavailable(.exceedsMemoryCap(let bytes, let cap, let phys)) = error else { Issue.record("wrong reason: \(error)"); return }
             #expect(bytes > cap && phys == Int(physical))
             #expect(error.errorDescription?.contains("half of this device's memory") == true)
-        } catch CuboVirtualError.noMetalDevice {
-            // no device here: nothing to check
         }
     }
 }

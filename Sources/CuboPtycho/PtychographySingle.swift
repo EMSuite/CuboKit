@@ -149,7 +149,7 @@ protocol SingleBatches: AnyObject {
              object: (re: OwnedBuffer<Float>, im: OwnedBuffer<Float>), to sums: UpdateSums<Float>, errors: OwnedBuffer<Float>,
              check: () throws -> Void) throws
     /// Before the iteration's calls of `correct`, once its object is updated: `before` is the object given to `begin`. The intensities
-    /// are multiplied by `scale`, which keeps their fourth powers within Float32 whatever the unit of the amplitudes.
+    /// are multiplied by `scale`, which keeps their fourth powers within Float32 for amplitudes between about 1e-15 and 1e18.
     func beginCorrection(before: (re: OwnedBuffer<Float>, im: OwnedBuffer<Float>), after: (re: OwnedBuffer<Float>, im: OwnedBuffer<Float>),
                          scale: Float)
     /// Sets the five sums of ``movedPositions(_:positions:initial:stepSize:limits:)`` for the patterns `range`.

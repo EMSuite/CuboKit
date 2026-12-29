@@ -70,27 +70,40 @@ public struct ParallaxDepthSectioner: Sendable {
         sign[0] = 0
         let fft = FFT2D(rows: rows, columns: columns)
         var spectra: [([Double], [Double])] = []
-        for image in stack {
-            try parallaxCheckCancelled(isCancelled)
-            var re = image, im = [Double](repeating: 0, count: count)
+        spectra.reserveCapacity(stack.count)
+        // the spectra stay, so only the transforms' scratch counts
+        try ParallaxCores.batches(stack.count, kept: 0, working: Self.bytes(fft).scratch, check: { try parallaxCheckCancelled(isCancelled) }, make: { i in
+            var re = stack[i], im = [Double](repeating: 0, count: count)
             fft.transform(&re, &im, inverse: false)
-            spectra.append((re, im))
-        }
+            return (re, im)
+        }, use: { _, made in spectra += made })
         self.rows = rows; self.columns = columns; self.probeAngles = probeAngles; self.sampling = sampling
         self.sign = sign; self.envelope = envelope; self.fft = fft; self.spectra = spectra
+    }
+
+    /// The bytes an image of ``plane(atDepth:isCancelled:)`` holds until the end of its batch (the finished image) and while a core is at
+    /// it (its imaginary part and the transform's scratch: four grids where vDSP takes both lengths, else two lines, not counted).
+    static func bytes(_ fft: FFT2D) -> (kept: Int, imaginary: Int, scratch: Int) {
+        let image = fft.rows * fft.columns * MemoryLayout<Double>.stride
+        return (image, image, fft.usesDFT ? 4 * image : 0)
     }
 
     /// The padded real plane at one depth: the mean over images of the sign-CTF-corrected stack after a
     /// Fourier shift of `-angle * depth / sampling` pixels. Only the shift phase and the inverse transform
     /// are computed here; the forward transforms were done in ``init(stack:rows:columns:probeAngles:sampling:wavelength:ctf:informationLimit:informationPower:isCancelled:)``.
+    ///
+    /// The images are computed a batch at a time: two for every core, fewer where a batch would take more than 256 MB (up to 48 bytes a
+    /// pixel and image, for each call that runs at the same time; an image larger than that is computed alone). `isCancelled` is polled
+    /// before every batch.
     public func plane(atDepth depth: Double, isCancelled: (() -> Bool)? = nil) throws -> [Double] {
         guard depth.isFinite else { throw ParallaxError.invalidInput }
         let count = rows * columns
         var mean = [Double](repeating: 0, count: count)
-        for (b, spectrum) in spectra.enumerated() {
-            try parallaxCheckCancelled(isCancelled)
+        let bytes = Self.bytes(fft)
+        try ParallaxCores.batches(spectra.count, kept: bytes.kept, working: bytes.imaginary + bytes.scratch,
+                                  check: { try parallaxCheckCancelled(isCancelled) }, make: { b in
             let sr = -probeAngles[b].row * depth / sampling.row, sc = -probeAngles[b].column * depth / sampling.column
-            var re = spectrum.0, im = spectrum.1
+            var (re, im) = spectra[b]
             for r in 0..<rows { for c in 0..<columns {
                 let i = r * columns + c
                 let phase = -2 * Double.pi * (parallaxFrequency(r, rows) * sr + parallaxFrequency(c, columns) * sc)
@@ -99,8 +112,13 @@ public struct ParallaxDepthSectioner: Sendable {
                 re[i] = a * cs - bb * sn; im[i] = a * sn + bb * cs
             } }
             fft.transform(&re, &im, inverse: true)
-            for i in 0..<count { mean[i] += re[i] }
-        }
+            return re
+        }, use: { _, shifted in
+            mean.withUnsafeMutableBufferPointer { mean in
+                nonisolated(unsafe) let mean = mean.baseAddress!                                                // a strip has its own pixels
+                ParallaxCores.strips(count) { strip in for re in shifted { for i in strip { mean[i] += re[i] } } }
+            }
+        })
         let n = Double(spectra.count)
         let plane = mean.map { $0 / n }
         guard plane.allSatisfy(\.isFinite) else { throw ParallaxError.nonfiniteValues }
@@ -114,8 +132,9 @@ public enum ParallaxDepthSectioning: Sendable {
     /// sign-CTF-corrected stack after a Fourier shift of `-angle * depth / sampling` pixels.
     ///
     /// The forward transforms are computed once for all depths (see ``ParallaxDepthSectioner`` to form planes
-    /// one at a time). `isCancelled` is polled before every image of every plane and throws
-    /// `CancellationError` when it returns true; `progress` receives `(completed, total)` planes.
+    /// one at a time). `isCancelled` is polled before every batch of images (two for every core, fewer for
+    /// large images) and throws `CancellationError` when it returns true; `progress` receives `(completed, total)`
+    /// planes.
     ///
     /// - Parameters:
     ///   - stack: aligned images, each `rows * columns`, row-major.

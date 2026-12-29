@@ -736,8 +736,8 @@ do {
         var refused = false
         do {
             _ = try SingleslicePtychography.reconstructSingle(amplitudes: amps.map { Float($0) }, positions: positions, object: object, probe: probe, path: .metal)
-        } catch CuboVirtualError.noMetalDevice { refused = true }
-        check("SingleslicePtychography.reconstructSingle(path: .metal) without a device", refused)
+        } catch is CuboVirtualError { refused = true }
+        check("SingleslicePtychography.reconstructSingle(path: .metal) without a device it can use", refused)
     }
     let shifter = try ParallaxFourierShifter(rows: 16, columns: 16)
     let shiftedFloat = try shifter.shiftedSingle([Float](repeating: 1, count: 256), by: ParallaxShift(row: 0.5, column: 0.25))

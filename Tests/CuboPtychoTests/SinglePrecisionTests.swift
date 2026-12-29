@@ -227,8 +227,10 @@ import CuboPtycho
             var exitRe = sr, exitIm = si
             for u in 0..<rows { for v in 0..<columns {
                 let ro = u < (rows + 1) / 2 ? u : u - rows, co = v < (columns + 1) / 2 ? v : v - columns
-                let j = ((rr + ro + size) % size) * size + (cc + co + size) % size, k = u * columns + v
-                exitRe[k] = sr[k] * truthRe[j] - si[k] * truthIm[j]; exitIm[k] = sr[k] * truthIm[j] + si[k] * truthRe[j]
+                let row: Int = (rr + ro + size) % size, column: Int = (cc + co + size) % size
+                let j: Int = row * size + column, k: Int = u * columns + v
+                let tr: Double = truthRe[j], ti: Double = truthIm[j]
+                exitRe[k] = sr[k] * tr - si[k] * ti; exitIm[k] = sr[k] * ti + si[k] * tr
             } }
             let (fr, fi) = Self.dft(exitRe, exitIm, rows: rows, columns: columns, sign: -1)
             for k in 0..<n { amplitudes[p * n + k] = (fr[k] * fr[k] + fi[k] * fi[k]).squareRoot() }

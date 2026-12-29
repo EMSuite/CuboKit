@@ -65,9 +65,10 @@ public enum VirtualDiffraction {
         }
     }
 
-    /// Whether this machine has a Metal device for the `.metal` path. Cheap on any thread, the main one included: it does not
-    /// compile the kernels. A device that refuses them makes the `.metal` calls throw `CuboVirtualError.metal`.
-    public static var metalIsAvailable: Bool { MetalContext.systemDevice != nil }
+    /// Whether this machine has a Metal device that the `.metal` path can use: a Mac's, or an iPad's from the A11 on.
+    /// Cheap on any thread, the main one included: it does not compile the kernels. A device that refuses them makes the `.metal` calls
+    /// throw `CuboVirtualError.metal`.
+    public static var metalIsAvailable: Bool { (try? UsableMetalDevice.shared.get()) != nil }
 
     /// Compiles the Metal kernels now, away from the caller's thread, so the first `.metal` call does not wait for them (that call
     /// compiles them otherwise). Throws `CuboVirtualError.noMetalDevice` or `.metal` when the `.metal` path cannot run.

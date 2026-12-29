@@ -149,7 +149,7 @@ Double reference chain. Numbers are held to the Python reference within its own 
 
 ## Platform
 
-**macOS 15 or later, iOS 18 or later** (`Package.swift`, from 0.2.0). Linux is not supported yet: the kit uses Accelerate and Metal. The library, its tests and the consumer checks
+**macOS 15 or later, iOS 18 or later** (`Package.swift`, from 0.2.0). The Metal paths need an A11 or newer on an iPad and refuse an older GPU. Linux is not supported yet: the kit uses Accelerate and Metal. The library, its tests and the consumer checks
 build with no availability diagnostic at macOS 15 and the tests pass at that deployment target; the iOS build is checked
 for the Simulator (built, not run). Apple silicon or Intel with Metal for the `.metal` path; the `.cpu` path needs only
 Accelerate. Swift 6.2 tools or later, Swift 6 language mode. Build the kit optimised (`-c release`, or set the
