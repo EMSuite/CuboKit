@@ -30,7 +30,9 @@ public enum OriginEstimator: Sendable, Hashable {
 
 /// Where the iterated window starts.
 public enum IteratedWindowSeed: Sendable, Hashable {
-    /// The brightest `bin × bin` block (`binnedCoarse`), the estimator's original seed. CPU and Metal.
+    /// The brightest `bin × bin` block (`binnedCoarse`), the estimator's original seed. CPU and Metal. The grid is fixed, so a
+    /// beam that lies across four blocks can lose to a weaker Bragg disk that fills one, and the passes then stay on that disk
+    /// (#134): where Bragg disks reach about half the beam's height, start at `smoothedPeak`.
     case brightestBlock
     /// The pixel whose disk of radius `radius` (offsets with `dr² + dc² ≤ radius²`, clipped at the detector edge) holds
     /// the most counts, summed in Double after the same non-finite fill and clamping at 0 as the passes; ties go to the
@@ -41,6 +43,15 @@ public enum IteratedWindowSeed: Sendable, Hashable {
     /// additions per pattern, which outweighs the passes. `binnedCoarse` is ignored (it still takes part in equality).
     /// CPU only: `path: .metal` throws `unsupportedOnMetal`.
     case brightestDisk
+    /// The maximum of the pattern filtered with a Gaussian of sigma = `radius`, cut at 4 sigma, as py4DSTEM's `get_origin` starts,
+    /// but with nothing outside the detector: py4DSTEM repeats the edge pixels there (`mode="nearest"`), which makes a Bragg disk
+    /// that the edge cuts count for more than the beam. A beam whose own middle lies within about half a radius of the edge can
+    /// lose to a strong Bragg disk instead (as it would lose its own other half in the passes).
+    /// The filter runs on the sums of blocks of `Int(radius / 4)` pixels, at least 2 from a radius of 4 px and 1 below it, and a
+    /// parabola through the best block and its neighbours gives the start. Two maxima within a few percent can change places.
+    /// Non-finite pixels and negative intensities as in the passes; ties go to the first block in raster order. `binnedCoarse` is
+    /// ignored (it still takes part in equality). CPU only: `path: .metal` throws `unsupportedOnMetal`.
+    case smoothedPeak
 }
 
 /// The Float32 arithmetic of the iterated-window estimator, shared by the CPU path and the host side of the Metal path.
@@ -105,17 +116,79 @@ enum IteratedWindow {
         return (Float(bestR), Float(bestC))
     }
 
+    /// `IteratedWindowSeed.smoothedPeak`: where the block sums, filtered with a Gaussian of sigma = `r` pixels (cut at 4 sigma, zero
+    /// outside the detector), are largest: the first such block in raster order, and within it the top of the parabola through it
+    /// and its neighbours. Beside a ring the passes start from the beam's middle only if the start is that close. NaN when the filtered
+    /// sums overflow: the first infinite block would only say where the overflow begins.
+    static func smoothedPeak(_ pat: UnsafeBufferPointer<Float>, rows qy: Int, columns qx: Int, radius r: Float)
+        -> (row: Float, column: Float) {
+        let b = min(r < 4 ? 1 : max(2, Int(r / 4)), max(qy, qx))   // a block wider than the detector is the detector
+        let ny = (qy + b - 1) / b, nx = (qx + b - 1) / b
+        var blocks = [Float](repeating: 0, count: ny * nx)
+        for y in 0..<qy {
+            let line = (y / b) * nx
+            for x in 0..<qx { blocks[line + x / b] += max(filled(pat, y, x, qy, qx), 0) }
+        }
+        // A radius wider than the detector smooths it flat: the reach stays bounded, whatever radius is asked for.
+        let sigma = min(max(r / Float(b), 0.1), Float(max(ny, nx)))   // below 0.1 the filter is the identity
+        let reach = Int(4 * sigma + 0.5)
+        let weights = (0...reach).map { (d: Int) -> Float in exp(-Float(d * d) / (2 * sigma * sigma)) }
+        // `out[x] += w * a[x]`, on raw memory so that it vectorizes: it runs `8 r / b` times per line and direction.
+        func add(_ w: Float, _ a: UnsafePointer<Float>, to out: UnsafeMutablePointer<Float>) {
+            for x in 0..<nx { out[x] += w * a[x] }
+        }
+        var across = [Float](repeating: 0, count: ny * nx)
+        var line = [Float](repeating: 0, count: nx + 2 * reach)   // a line of blocks between `reach` zeros on either side
+        for y in 0..<ny {
+            for x in 0..<nx { line[reach + x] = blocks[y * nx + x] }
+            line.withUnsafeBufferPointer { line in
+                across.withUnsafeMutableBufferPointer { across in
+                    for d in -reach...reach {
+                        add(weights[abs(d)], line.baseAddress! + reach + d, to: across.baseAddress! + y * nx)
+                    }
+                }
+            }
+        }
+        var smooth = [Float](repeating: 0, count: ny * nx)
+        across.withUnsafeBufferPointer { across in
+            smooth.withUnsafeMutableBufferPointer { smooth in
+                for y in 0..<ny {
+                    for k in max(0, y - reach)...min(ny - 1, y + reach) {
+                        add(weights[abs(k - y)], across.baseAddress! + k * nx, to: smooth.baseAddress! + y * nx)
+                    }
+                }
+            }
+        }
+        var best = 0
+        for k in smooth.indices where smooth[k] > smooth[best] { best = k }
+        guard smooth[best].isFinite else { return (.nan, .nan) }
+        /// The middle of block `i` of `n` in pixels, moved to the top of the parabola through it and the blocks `step` before and after.
+        func peak(_ i: Int, of n: Int, step: Int, size: Int) -> Float {
+            var at = Float(i)
+            if i > 0, i < n - 1 {
+                let before = smooth[best - step], after = smooth[best + step], bend = before - 2 * smooth[best] + after
+                if bend < 0 { at += min(max(0.5 * (before - after) / bend, -0.5), 0.5) }
+            }
+            return min((at + 0.5) * Float(b) - 0.5, Float(size - 1))
+        }
+        return (peak(best / nx, of: ny, step: nx, size: qy), peak(best % nx, of: nx, step: 1, size: qx))
+    }
+
     /// One pattern: the centre (row, column) in detector pixels.
     static func origin(_ pat: UnsafeBufferPointer<Float>, rows qy: Int, columns qx: Int, radius r: Float, radiusScale: Float,
-                       passes: Int, margin: Float, binned: Bool, diskSeed: Bool = false) -> (row: Float, column: Float) {
+                       passes: Int, margin: Float, binned: Bool, seed: IteratedWindowSeed = .brightestBlock)
+        -> (row: Float, column: Float) {
         let bin = binned ? max(1, Int(r.rounded())) : 1   // rounded(): half away from zero, as Metal's round
         var bestSum = -Float.greatestFiniteMagnitude
         var coarseR = 0.5 * Float(qy - 1), coarseC = 0.5 * Float(qx - 1)
-        if diskSeed {
-            let seed = brightestDisk(pat, rows: qy, columns: qx, radius: r)
-            coarseR = seed.row; coarseC = seed.column
+        switch seed {
+        case .brightestBlock: break
+        case .brightestDisk: (coarseR, coarseC) = brightestDisk(pat, rows: qy, columns: qx, radius: r)
+        case .smoothedPeak:
+            (coarseR, coarseC) = smoothedPeak(pat, rows: qy, columns: qx, radius: r)
+            if !(coarseR.isFinite && coarseC.isFinite) { return (.nan, .nan) }
         }
-        var by = diskSeed ? qy : 0
+        var by = seed == .brightestBlock ? 0 : qy
         while by < qy {
             let yEnd = min(by + bin, qy)
             var bx = 0
@@ -201,9 +274,9 @@ extension OriginMeasurement {
             return map
         case .iteratedWindow(let passes, let minimumMargin, let binnedCoarse, let seed):
             guard passes >= 0, passes <= 1000 else { throw CuboVirtualError.invalidInput("the pass count must be from 0 to 1000 (got \(passes))") }
-            let diskSeed = seed == .brightestDisk
-            if diskSeed, path == .metal {
-                throw CuboVirtualError.unsupportedOnMetal("The brightest-disk seed of the iterated-window origin")
+            if seed != .brightestBlock, path == .metal {
+                throw CuboVirtualError.unsupportedOnMetal(
+                    "The \(seed == .brightestDisk ? "brightest-disk" : "smoothed-peak") seed of the iterated-window origin")
             }
             guard minimumMargin >= 0, minimumMargin < 1e6 else {   // as the radius: beyond any detector, and Float32 would overflow
                 throw CuboVirtualError.invalidInput("the minimum margin must be from 0 to below 10⁶ pixels (got \(minimumMargin))")
@@ -228,7 +301,7 @@ extension OriginMeasurement {
                         values.withUnsafeBufferPointer { all in
                             let o = IteratedWindow.origin(UnsafeBufferPointer(rebasing: all[k * n..<(k + 1) * n]), rows: qy,
                                                           columns: qx, radius: r, radiusScale: scale, passes: passes,
-                                                          margin: margin, binned: binnedCoarse, diskSeed: diskSeed)
+                                                          margin: margin, binned: binnedCoarse, seed: seed)
                             return (o.row, o.column)
                         }
                     }
@@ -254,12 +327,13 @@ extension OriginMeasurement {
     /// How much the iterated-window estimate depends on the window: the median, over a strided sample of at most
     /// `sampleLimit` scan positions (and at most `sampleBudgetBytes` of gathered Float32 patterns, at least one position),
     /// of the distance in detector pixels between the origin at `radiusScale = shippedScale` and at `wideScale`, both
-    /// `.iteratedWindow` with its defaults. A quantity, not a verdict: a compact probe reads near 0, a probe with a ring
+    /// `.iteratedWindow` with its defaults and `seed`. A quantity, not a verdict: a compact probe reads near 0, a probe with a ring
     /// outside its core moves with the window. Computed in Float32 as the estimator is (distance and median included);
     /// nil when `radius` or a scale is not positive and finite, or no distance is finite. `path` as in `measure`.
     public static func windowSensitivity(of source: some CubeSource, radius: Double, shippedScale: Double = 1.2,
                                          wideScale: Double = 2.5, sampleLimit: Int = 200,
-                                         sampleBudgetBytes: Int = 256 << 20, path: ComputePath = .cpu) async throws -> Double? {
+                                         sampleBudgetBytes: Int = 256 << 20, seed: IteratedWindowSeed = .brightestBlock,
+                                         path: ComputePath = .cpu) async throws -> Double? {
         let shape = source.shape
         let indices = sensitivitySampleIndices(total: shape.scanCount, limit: sampleLimit,
                                                patternBytes: shape.detectorCount * MemoryLayout<Float>.stride,
@@ -276,7 +350,7 @@ extension OriginMeasurement {
         let sample = try MemoryCube(shape: try CubeShape([1, indices.count, shape.detectorRows, shape.detectorColumns]),
                                     values: gathered)
         func measured(_ scale: Double) async throws -> OriginMap {
-            try await measure(of: sample, radius: radius, radiusScale: scale, estimator: .iteratedWindow(), path: path)
+            try await measure(of: sample, radius: radius, radiusScale: scale, estimator: .iteratedWindow(seed: seed), path: path)
         }
         let shipped = try await measured(shippedScale), wide = try await measured(wideScale)
         var distances: [Float] = []

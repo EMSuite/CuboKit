@@ -13,6 +13,7 @@ minimum-norm solutions, including rank-deficient indexing and fitting.
 
 Explicit compatibility methods preserve Float32 cluster consensus, intensity-once
 normal equations and MAD-reference selection. Their independent pins execute the
-original numerical source. They do not include the local robust-refit pipeline.
+original numerical source. ``LatticeStrain/fitRobust(_:minimumPeaks:weightExponent:)`` adds the second
+pass that drops peaks off the lattice; it is checked against a transcription, not such a pin.
 Compatibility inputs must convert to finite Float32 and have magnitude below 1e10;
 this bound prevents unsafe spatial-hash conversion. Primary inputs use finite Double.

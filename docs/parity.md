@@ -140,6 +140,7 @@ CuboKit has no stateful `Calibration` object yet; its measurements return plain 
 |---|---|---|---|---|
 | `get_origin_single_dp` | the per-pattern step of `OriginMeasurement.measure` | partial: no single-pattern entry point | useful | no upstream test; np.allclose defaults on the Float64 reference |
 | `get_origin(r, rscale)` | `OriginMeasurement.measure(radius:radiusScale:)` | present (CPU) | useful | no upstream test; np.allclose defaults on the Float64 reference |
+| `get_origin`'s start (the maximum of `gaussian_filter(dp, r, mode="nearest")`) | `OriginEstimator.iteratedWindow(seed: .smoothedPeak)`, the start of the kit's own estimator (CPU) | present as the kit's own variant; `.py4DSTEM` keeps the reference's start. DEVIATION: nothing counts outside the detector, because a strong Bragg disk that the edge cuts wins over the beam when the edge pixels are repeated; block sums from r = 4 px and a parabola through the best block, for speed. Limit: a beam whose own middle lies within about half a radius of the edge can lose to a strong Bragg disk, where the repeated edge finds it | useful | held against the filter summed in Double and against planted beams (`SmoothedPeakOriginTests`); py4DSTEM's origins on two public scans within 0.93 px (Zenodo 15490547, r 13.5 px) and 0.23 px (5113449, r 27.8 px) per pattern |
 | `get_origin(dp_max=)` | the max pattern is computed internally | partial: no argument to pass it | useful | no upstream test; np.allclose defaults on the Float64 reference |
 | `get_origin(mask=)` | `OriginMeasurement.measure(of:scanMask:)` | present (NaN outside the mask) | useful | no upstream test; np.allclose defaults on the Float64 reference |
 | `get_origin(fast_center=True)` | `OriginMeasurement.measure(of:scanMask:fastCenter:)` | present | useful | no upstream test; np.allclose defaults on the Float64 reference |
@@ -429,6 +430,7 @@ Tolerance `2e-6` normwise maximum error with unit floor; see DocC Scope for nume
 | `get_reference_g1g2` | `LatticeStrain.reference` | done: plain component medians of caller-selected valid ROI |
 | `get_strain_from_reference_g1g2`, `get_rotated_strain_map` | `LatticeStrain.strain` | done: py4DSTEM reference, rotation and theta signs; caller maps per scan position |
 | App c809679c intensity-once fit | `fitIntensityOnce` | named option: Float32 vectors, Double normal equations, weight floor 1e-6, RMS residual; original helper pin |
+| App's strain refit | `fitRobust` | named option: `fitIntensityOnce`, then one pass that drops peaks off the lattice; `weightExponent` 0 to 2 is the kit's own, 1 the app's; compared with a transcription by hand, tolerance 1e-6 of the vector length (`StrainRobustTests`) |
 | App c809679c MAD reference | `referenceMAD` | named option: Float32 MAD rejection with 2% scale floor and half-population fallback; original helper pin |
 | App c809679c cluster-consensus selection | `chooseBasisConsensus`, `consensusDiagnostics` (the same scoring for a supplied basis) | named option: repeated vector clusters, bounded condition/support scoring; original helper pin |
 
@@ -436,7 +438,7 @@ These rows refine the strain headline; plotting and the `StrainMap` state object
 `tools/strain/pins.py` calls the actual pinned Python functions and independently
 compiles the original app helper text. Binary f64 pins cover planted strain and
 a public DM4 crop. Absolute tolerance 1e-10, maximum measured fit gap 5.33e-15
-and strain gap 8.88e-16; all three original-source options have gap/tolerance 0.
+and strain gap 8.88e-16; all three options with original-source pins have gap/tolerance 0.
 Conventions, bounds and reproducibility: `docs/strain.md`.
 Preprocessing pins: `tools/parallax/preprocess_pins.py`, four cases, approximately 114 KB.
 Normwise maximum tolerance `2e-6` with unit floor (Double port vs Float32 storage);
