@@ -1,6 +1,7 @@
 # CPU single-slice ptychography
 
-Public Sendable numerical values only; no app types, settings, progress, provenance, UI or Metal.
+Public Sendable numerical values only; no app types, settings, provenance, UI or Metal. Every `reconstruct` and the preparation
+(`amplitudes`, `prepare`) take `isCancelled:` and `progress:`.
 
 `PtychographyProbe.build` supports defocus, two-fold astigmatism and C30
 probe terms (and, from 0.6.0, the higher-order terms below), with py4DSTEM's sign/azimuth/aperture convention. `SingleslicePtychography`
@@ -80,7 +81,7 @@ centring `1e-9` absolute, object shape exact. Measured: amplitudes 2.9e-8 (bilin
 intensity 1.6e-8; positions 0 (the Float32 rotation matrix and origin of `AffineTransform` are reproduced);
 centred positions 2.7e-7; probe 4.6e-8 and 6.0e-8.
 
-- `amplitudes(from:origins:shift:tiling:)`: `out[i, j] = pattern[i + originRow, j + originColumn]` with wrap-around, by
+- `amplitudes(from:origins:shift:tiling:progress:isCancelled:)`: `out[i, j] = pattern[i + originRow, j + originColumn]` with wrap-around, by
   `.bilinear` (`shifting_interpolation_order=1`) or `.cubicSpline` (order 3, SciPy `shift(mode="grid-wrap")`, py4DSTEM's
   default; the periodic B-spline coefficients are solved by division in Fourier space). Square root of the clipped values.
   `meanIntensity` is py4DSTEM's (sum of the shifted values before clipping); `clippedMeanIntensity` is the app's.

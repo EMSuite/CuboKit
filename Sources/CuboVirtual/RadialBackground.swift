@@ -45,14 +45,17 @@ public enum RadialBackground {
         }
     }
 
-    /// The elliptical radius of every detector pixel about `origin`, on the scale of the major semi-axis (`qrr`).
+    /// The elliptical radius of every detector pixel about `origin`, on the scale of the major semi-axis (`qrr`). Throws
+    /// `CuboError.invalidShape` for an empty detector and `MemoryCapExceeded` for one that would not fit in memory.
     public static func ellipticalRadius(detectorRows: Int, detectorColumns: Int, origin: (row: Double, column: Double),
-                                        ellipse: (a: Double, b: Double, theta: Double)?) -> [Double] {
+                                        ellipse: (a: Double, b: Double, theta: Double)?) throws -> [Double] {
+        let count = try checkedMapCount("An elliptical radius map", rows: detectorRows, columns: detectorColumns,
+                                        elementBytes: MemoryLayout<Double>.stride)
         let e = ellipse ?? (1, 1, 0)
         let cosT = cos(e.theta), sinT = sin(e.theta)
         let ratio = e.b / e.a
         let ratio2 = ratio * ratio
-        var out = [Double](repeating: 0, count: detectorRows * detectorColumns)
+        var out = [Double](repeating: 0, count: count)
         for r in 0..<detectorRows { for c in 0..<detectorColumns {
             let x = Double(r) - origin.row, y = Double(c) - origin.column
             let u = x * cosT + y * sinT, v = x * sinT - y * cosT
@@ -81,10 +84,10 @@ public enum RadialBackground {
         let place = try PolarCube.placement(of: calibration, scanRow: scanRow, scanColumn: scanColumn)
         let transformed = try polar.transform(pattern: pattern.values, origin: place.origin, ellipse: place.ellipse)
         let oneD = try profile(of: transformed, sigma: sigma)
-        let qrr = ellipticalRadius(detectorRows: polar.detectorRows, detectorColumns: polar.detectorColumns, origin: place.origin,
-                                   ellipse: calibration.ellipse == nil ? nil : place.ellipse)
+        let qrr = try ellipticalRadius(detectorRows: polar.detectorRows, detectorColumns: polar.detectorColumns, origin: place.origin,
+                                       ellipse: calibration.ellipse == nil ? nil : place.ellipse)
         let values = qrr.map { SciPyKernels.interpolateLinear(x: polar.radialBins, y: oneD, at: $0) }
-        return DetectorImage(detectorRows: polar.detectorRows, detectorColumns: polar.detectorColumns, values: values, path: .cpu)
+        return DetectorImage(uncheckedRows: polar.detectorRows, columns: polar.detectorColumns, values: values, path: .cpu)
     }
 
     /// `get_radial_bksb_dp(rx, ry, sigma)`: the pattern minus its radial background, negative values set to zero.
@@ -103,7 +106,7 @@ public enum RadialBackground {
             let v = Double(pattern.values[i]) - bg.values[i]
             out[i] = v < 0 ? 0 : v
         }
-        return DetectorImage(detectorRows: bg.detectorRows, detectorColumns: bg.detectorColumns, values: out, path: .cpu)
+        return DetectorImage(uncheckedRows: bg.detectorRows, columns: bg.detectorColumns, values: out, path: .cpu)
     }
 
     /// `get_local_ave_dp(rx, ry, radial_bksb=True, sigma)`: the radial-background-subtracted patterns of the 3 x 3 neighbourhood
@@ -146,6 +149,6 @@ public enum RadialBackground {
             }
         } }
         if keeping != nil { for k in ans.indices { ans[k] = summedWeights[k] > 0 ? ans[k] / summedWeights[k] : .nan } }
-        return DetectorImage(detectorRows: s.detectorRows, detectorColumns: s.detectorColumns, values: ans, path: .cpu)
+        return DetectorImage(uncheckedRows: s.detectorRows, columns: s.detectorColumns, values: ans, path: .cpu)
     }
 }

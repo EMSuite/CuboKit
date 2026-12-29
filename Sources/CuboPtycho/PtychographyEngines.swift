@@ -43,46 +43,18 @@ public struct PtychographyStack: Sendable {
 
 // MARK: - shared kernels
 
-/// Geometry shared by the engines: a probe-sized frame on a larger periodic object.
-private struct Frame {
-    let rows: Int, columns: Int, objectRows: Int, objectColumns: Int
-    let fft: FFT2D
-    var n: Int { rows * columns }
-    init(rows: Int, columns: Int, objectRows: Int, objectColumns: Int) {
-        self.rows = rows; self.columns = columns; self.objectRows = objectRows; self.objectColumns = objectColumns
-        fft = FFT2D(rows: rows, columns: columns)
-    }
-    static func wrapped(_ v: Int, _ n: Int) -> Int { let m = v % n; return m < 0 ? m+n : m }
-    /// Nearest-integer centre (ties to even) and the remaining fractional shift.
-    func centre(_ p: PtychographyPosition) -> (rr: Int, cc: Int, dr: Double, dc: Double) {
-        let rr = Int(p.row.rounded(.toNearestOrEven)), cc = Int(p.column.rounded(.toNearestOrEven))
-        return (rr, cc, p.row - Double(rr), p.column - Double(cc))
-    }
-    /// Object index of every probe pixel for a patch centred at (`rr`, `cc`), periodic.
-    func indices(_ rr: Int, _ cc: Int) -> [Int] {
-        var out = [Int](repeating: 0, count: n)
-        for r in 0..<rows {
-            let rowOffset = r < (rows+1)/2 ? r : r-rows
-            let base = Self.wrapped(rr+rowOffset, objectRows) * objectColumns
-            for c in 0..<columns {
-                let colOffset = c < (columns+1)/2 ? c : c-columns
-                out[r*columns+c] = base + Self.wrapped(cc+colOffset, objectColumns)
-            }
+/// The spectra times the phase ramp of a shift by the fractional (`dr`, `dc`) pixels, each into the pair of grids `into` gives for it.
+private func multiplyRamp(_ spectra: [(re: [Double], im: [Double])], _ rowFrequency: [Double], _ columnFrequency: [Double], _ dr: Double, _ dc: Double,
+                          into target: (_ index: Int) -> (UnsafeMutablePointer<Double>, UnsafeMutablePointer<Double>)) {
+    let columns = columnFrequency.count, targets = spectra.indices.map(target)
+    for r in rowFrequency.indices { for c in 0..<columns {
+        let phase = -2 * Double.pi * (rowFrequency[r]*dr+columnFrequency[c]*dc)
+        let cosine = cos(phase), sine = sin(phase), k = r*columns+c
+        for (s, grid) in targets.enumerated() {
+            let a = spectra[s].re[k], b = spectra[s].im[k]
+            grid.0[k] = a*cosine-b*sine; grid.1[k] = a*sine+b*cosine
         }
-        return out
-    }
-    /// The probe (given by its spectrum) shifted by the fractional (`dr`, `dc`) pixels, in real space.
-    func shifted(_ spectrumRe: [Double], _ spectrumIm: [Double], _ dr: Double, _ dc: Double) -> (re: [Double], im: [Double]) {
-        var sr = spectrumRe, si = spectrumIm
-        for r in 0..<rows { for c in 0..<columns {
-            let k = r*columns+c
-            let phase = -2 * Double.pi * (frequency(r,rows)*dr+frequency(c,columns)*dc)
-            let cosine = cos(phase), sine = sin(phase)
-            sr[k] = spectrumRe[k]*cosine-spectrumIm[k]*sine; si[k] = spectrumRe[k]*sine+spectrumIm[k]*cosine
-        } }
-        fft.transform(&sr,&si,inverse:true)
-        return (sr, si)
-    }
+    } }
 }
 
 /// py4DSTEM's update normalisation `1 / sqrt(1e-16 + ((1-m) local)^2 + (m max)^2)`.
@@ -101,13 +73,13 @@ private func commonInputsAreValid(amplitudes: [Double], positions: [Ptychography
         && positionsAreUsable(positions) && probeConstraintParametersAreValid(radius: radius, width: width)
 }
 
-/// The object update of one iteration: step times the accumulated gradient, normalised.
-private func applyObjectUpdate(_ re: inout [Double], _ im: inout [Double], _ gradRe: [Double], _ gradIm: [Double],
-                               _ norm: [Double], step: Double, m: Double) {
-    let maximum = norm.max()!
-    for j in re.indices {
+/// The object update of one iteration for one plane: step times the accumulated gradient, normalised.
+private func applyObjectUpdate(_ re: inout [Double], _ im: inout [Double], plane: Int, _ sums: LayeredSums, step: Double, m: Double) {
+    let first = plane * sums.planeCount, norm = sums.weight.pointer + first
+    let maximum = UnsafeBufferPointer(start: norm, count: sums.planeCount).max()!
+    for j in 0..<sums.planeCount {
         let s = step * updateNormalization(norm[j], maximum, m)
-        re[j] += s*gradRe[j]; im[j] += s*gradIm[j]
+        re[first+j] += s*sums.objectRe.pointer[first+j]; im[first+j] += s*sums.objectIm.pointer[first+j]
     }
 }
 
@@ -145,6 +117,11 @@ public enum MixedstatePtychography {
     /// intensity. An exactly zero far-field pixel gives no update; its error term is infinite as in py4DSTEM (which sets the
     /// amplitude there to infinity, so the iteration's error is infinite) unless `zeroFarFieldPixelError` is `.finite`,
     /// where it contributes `measured^2`. `errorNormalization` is as for ``SingleslicePtychography``.
+    ///
+    /// The positions are transformed on every core, a batch at a time (at most four per core; the buffers take at most 256 MB, unless a
+    /// single position needs more), and added up in scan order: the result does not depend on the number of cores. `isCancelled` is
+    /// asked before each batch and throws `CancellationError`; `progress` receives `(completedIterations, iterations)` after each
+    /// iteration, as in ``SingleslicePtychography``.
     public static func reconstruct(amplitudes: [Double], positions: [PtychographyPosition],
                                    object: PtychographyArray, probes: PtychographyStack,
                                    iterations: Int = 8, stepSize: Double = 0.5, normalizationMinimum: Double = 1,
@@ -154,7 +131,9 @@ public enum MixedstatePtychography {
                                    orthogonalizeProbes: Bool = true, fixProbeAperture: Bool = false,
                                    probeSupportMask: [Bool]? = nil,
                                    errorNormalization: PtychographyErrorNormalization = .suppliedAmplitudeEnergy,
-                                   zeroFarFieldPixelError: MixedstateZeroPixelError = .reference) throws -> Result {
+                                   zeroFarFieldPixelError: MixedstateZeroPixelError = .reference,
+                                   isCancelled: (() -> Bool)? = nil,
+                                   progress: ((_ completed: Int, _ total: Int) -> Void)? = nil) throws -> Result {
         let n = probes.rows * probes.columns, count = positions.count, states = probes.count
         guard commonInputsAreValid(amplitudes: amplitudes, positions: positions, probeCount: n, iterations: iterations,
                                    stepSize: stepSize, normalizationMinimum: normalizationMinimum,
@@ -164,78 +143,78 @@ public enum MixedstatePtychography {
         guard let intensity = errorNormalization.divisor(amplitudes: amplitudes, positionCount: count) else {
             throw PtychographyError.invalidInput
         }
-        let frame = Frame(rows: probes.rows, columns: probes.columns, objectRows: object.rows, objectColumns: object.columns)
-        let initialAperture = fixProbeAperture ? fourierAmplitude(Array(probes.real[0..<n]), Array(probes.imaginary[0..<n]), frame.fft) : []
+        let rows = probes.rows, columns = probes.columns, fft = FFT2D(rows: rows, columns: columns)
+        let initialAperture = fixProbeAperture ? fourierAmplitude(Array(probes.real[0..<n]), Array(probes.imaginary[0..<n]), fft) : []
         var or = object.real, oi = object.imaginary, pr = probes.real, pi = probes.imaginary
         var errors = [Double]()
         let m = normalizationMinimum
-        for _ in 0..<iterations {
-            var onr = [Double](repeating: 0, count: or.count), oni = onr, pn = onr
-            var pnr = [Double](repeating: 0, count: states*n), pni = pnr, on = [Double](repeating: 0, count: n)
-            var spectraRe = [[Double]](), spectraIm = [[Double]]()
-            for s in 0..<states {
+        let sums = LayeredSums(positions: count, layers: states, planes: 1, probes: states, rows: rows, columns: columns,
+                               objectRows: object.rows, objectColumns: object.columns, scratch: fft.usesDFT)
+        defer { sums.free() }
+        let rowFrequency = (0..<rows).map { frequency($0, rows) }, columnFrequency = (0..<columns).map { frequency($0, columns) }
+        for iteration in 0..<iterations {
+            let spectra = (0..<states).map { s in
                 var re = Array(pr[s*n..<(s+1)*n]), im = Array(pi[s*n..<(s+1)*n])
-                frame.fft.transform(&re, &im, inverse: false)
-                spectraRe.append(re); spectraIm.append(im)
+                fft.transform(&re, &im, inverse: false)
+                return (re: re, im: im)
             }
-            var error = 0.0
-            for pattern in 0..<count {
-                let centre = frame.centre(positions[pattern])
-                let indices = frame.indices(centre.rr, centre.cc)
-                var sr = [[Double]](), si = [[Double]](), fr = [[Double]](), fi = [[Double]]()
-                var farField = [Double](repeating: 0, count: n)
+            let error = try sums.iterate(object: (or, oi), check: { try checkCancelled(isCancelled) }) { pattern, slot, at, or, oi in
+                let centre = nearestPixel(positions[pattern])
+                sums.patches.set(slot: slot, row: centre.row, column: centre.column)
+                let farField = at.objectIntensity, term = at.error
+                farField.update(repeating: 0, count: n)
+                // the shifted states and their far fields, where their terms will go
+                multiplyRamp(spectra, rowFrequency, columnFrequency, centre.rowFraction, centre.columnFraction) { (at.objectRe($0), at.objectIm($0)) }
                 for s in 0..<states {
-                    let shifted = frame.shifted(spectraRe[s], spectraIm[s], centre.dr, centre.dc)
-                    var ar = [Double](repeating: 0, count: n), ai = ar
-                    for k in 0..<n {
-                        let j = indices[k]
-                        ar[k] = shifted.re[k]*or[j]-shifted.im[k]*oi[j]; ai[k] = shifted.re[k]*oi[j]+shifted.im[k]*or[j]
+                    let (sr, si, fr, fi) = (at.objectRe(s), at.objectIm(s), at.probeRe(s), at.probeIm(s))
+                    fft.transform(real: sr, imaginary: si, inverse: true, scratch: at.scratch)
+                    sums.patches.forEachPixel(slot: slot) { k, j in
+                        fr[k] = sr[k]*or[j]-si[k]*oi[j]; fi[k] = sr[k]*oi[j]+si[k]*or[j]
                     }
-                    frame.fft.transform(&ar, &ai, inverse: false)
-                    for k in 0..<n { farField[k] += ar[k]*ar[k]+ai[k]*ai[k] }
-                    sr.append(shifted.re); si.append(shifted.im); fr.append(ar); fi.append(ai)
+                    fft.transform(real: fr, imaginary: fi, inverse: false, scratch: at.scratch)
+                    for k in 0..<n { farField[k] += fr[k]*fr[k]+fi[k]*fi[k] }
                 }
-                var factor = [Double](repeating: 0, count: n)
+                let factor = farField
                 for k in 0..<n {
                     let amplitude = farField[k].squareRoot(), measured = amplitudes[pattern*n+k]
                     if amplitude == 0 {
                         // py4DSTEM sets the amplitude to infinity: no update, an infinite term
-                        error += zeroFarFieldPixelError == .reference ? .infinity : measured*measured; factor[k] = 0
+                        term[k] = zeroFarFieldPixelError == .reference ? .infinity : measured*measured; factor[k] = 0
                     }
-                    else { error += (measured-amplitude)*(measured-amplitude); factor[k] = measured/amplitude - 1 }
+                    else { term[k] = (measured-amplitude)*(measured-amplitude); factor[k] = measured/amplitude - 1 }
                 }
                 for s in 0..<states {
-                    var er = fr[s], ei = fi[s]
-                    for k in 0..<n { er[k] *= factor[k]; ei[k] *= factor[k] }
-                    frame.fft.transform(&er, &ei, inverse: true)
-                    for k in 0..<n {
-                        let j = indices[k]
-                        onr[j] += sr[s][k]*er[k]+si[s][k]*ei[k]; oni[j] += sr[s][k]*ei[k]-si[s][k]*er[k]
-                        pn[j] += sr[s][k]*sr[s][k]+si[s][k]*si[s][k]
-                        pnr[s*n+k] += or[j]*er[k]+oi[j]*ei[k]; pni[s*n+k] += or[j]*ei[k]-oi[j]*er[k]
+                    let (gr, gi, weight, hr, hi) = (at.objectRe(s), at.objectIm(s), at.weight(s), at.probeRe(s), at.probeIm(s))
+                    for k in 0..<n { hr[k] *= factor[k]; hi[k] *= factor[k] }
+                    fft.transform(real: hr, imaginary: hi, inverse: true, scratch: at.scratch)
+                    sums.patches.forEachPixel(slot: slot) { k, j in
+                        let s0 = gr[k], s1 = gi[k], e0 = hr[k], e1 = hi[k]
+                        gr[k] = s0*e0+s1*e1; gi[k] = s0*e1-s1*e0
+                        weight[k] = s0*s0+s1*s1
+                        hr[k] = or[j]*e0+oi[j]*e1; hi[k] = or[j]*e1-oi[j]*e0
                     }
                 }
-                for k in 0..<n { let j = indices[k]; on[k] += or[j]*or[j]+oi[j]*oi[j] }
+                sums.patches.forEachPixel(slot: slot) { k, j in at.objectIntensity[k] = or[j]*or[j]+oi[j]*oi[j] }
             }
-            applyObjectUpdate(&or, &oi, onr, oni, pn, step: stepSize, m: m)
+            applyObjectUpdate(&or, &oi, plane: 0, sums, step: stepSize, m: m)
             for j in or.indices { threshold(&or[j], &oi[j], pure: purePhaseObject) }
             if !fixProbe {
-                let maximum = on.max()!
+                let maximum = sums.objectIntensity.maximum
                 for s in 0..<states { for k in 0..<n {
-                    let w = stepSize * updateNormalization(on[k], maximum, m)
-                    pr[s*n+k] += w*pnr[s*n+k]; pi[s*n+k] += w*pni[s*n+k]
+                    let w = stepSize * updateNormalization(sums.objectIntensity.pointer[k], maximum, m)
+                    pr[s*n+k] += w*sums.probeRe.pointer[s*n+k]; pi[s*n+k] += w*sums.probeIm.pointer[s*n+k]
                 } }
                 if fixProbeCenterOfMass,
                    let com = probeCenterOfMass(Array(pr[0..<n]), Array(pi[0..<n]), rows: probes.rows, columns: probes.columns) {
                     for s in 0..<states {
                         var re = Array(pr[s*n..<(s+1)*n]), im = Array(pi[s*n..<(s+1)*n])
-                        fourierShift(&re, &im, frame.fft, row: -com.row, column: -com.column)
+                        fourierShift(&re, &im, fft, row: -com.row, column: -com.column)
                         pr.replaceSubrange(s*n..<(s+1)*n, with: re); pi.replaceSubrange(s*n..<(s+1)*n, with: im)
                     }
                 }
                 if fixProbeAperture {
                     var re = Array(pr[0..<n]), im = Array(pi[0..<n])
-                    apertureConstraint(&re, &im, frame.fft, aperture: initialAperture)
+                    apertureConstraint(&re, &im, fft, aperture: initialAperture)
                     pr.replaceSubrange(0..<n, with: re); pi.replaceSubrange(0..<n, with: im)
                 }
                 if constrainProbeAmplitude { for s in 0..<states {
@@ -256,6 +235,7 @@ public enum MixedstatePtychography {
             // its orthogonal, intensity-ordered basis.
             if orthogonalizeProbes && states > 1 { (pr, pi) = orthogonalized(pr, pi, states: states, n: n) }
             errors.append(error/intensity)
+            progress?(iteration + 1, iterations)
         }
         return try Result(object: PtychographyArray(rows: object.rows, columns: object.columns, real: or, imaginary: oi),
                           probes: PtychographyStack(count: states, rows: probes.rows, columns: probes.columns, real: pr, imaginary: pi),
@@ -431,6 +411,11 @@ public enum MultislicePtychography {
               wavelength.isFinite, wavelength > 0, !sliceThicknesses.isEmpty, sliceThicknesses.allSatisfy(\.isFinite) else {
             throw PtychographyError.invalidInput
         }
+        let count = try checkedMapCount("The propagators", rows: rows, columns: columns,
+                                        elementBytes: 2 * MemoryLayout<Double>.stride)
+        guard let total = checkedProduct(count, sliceThicknesses.count) else { throw PtychographyError.invalidInput }
+        try MemoryCapExceeded.check("The propagators of \(sliceThicknesses.count) slices", count: total,
+                                    elementBytes: 2 * MemoryLayout<Double>.stride, cap: MemoryCapExceeded.defaultCap())
         var re = [Double](), im = [Double]()
         for dz in sliceThicknesses {
             for r in 0..<rows { for c in 0..<columns {
@@ -451,6 +436,11 @@ public enum MultislicePtychography {
     /// (`identical_slices`), then the amplitude cap or unit amplitude (`purePhaseObject`) applies to all slices; then the
     /// probe constraints as in ``SingleslicePtychography`` (which also describes `errorNormalization`). Tilted propagators, the z-regularisation filter and TV denoising
     /// are absent.
+    ///
+    /// The positions are transformed on every core, a batch at a time (at most four per core; the buffers take at most 256 MB, unless a
+    /// single position needs more), and added up in scan order: the result does not depend on the number of cores. `isCancelled` is
+    /// asked before each batch and throws `CancellationError`; `progress` receives `(completedIterations, iterations)` after each
+    /// iteration, as in ``SingleslicePtychography``.
     public static func reconstruct(amplitudes: [Double], positions: [PtychographyPosition],
                                    object: PtychographyStack, probe: PtychographyArray, sliceThicknesses: [Double],
                                    wavelength: Double, rowSampling: Double, columnSampling: Double,
@@ -460,7 +450,9 @@ public enum MultislicePtychography {
                                    probeAmplitudeRelativeRadius: Double = 0.5,
                                    probeAmplitudeRelativeWidth: Double = 0.05, fixProbeAperture: Bool = false,
                                    probeSupportMask: [Bool]? = nil,
-                                   errorNormalization: PtychographyErrorNormalization = .suppliedAmplitudeEnergy) throws -> Result {
+                                   errorNormalization: PtychographyErrorNormalization = .suppliedAmplitudeEnergy,
+                                   isCancelled: (() -> Bool)? = nil,
+                                   progress: ((_ completed: Int, _ total: Int) -> Void)? = nil) throws -> Result {
         let n = probe.real.count, count = positions.count, slices = object.count, plane = object.rows * object.columns
         guard commonInputsAreValid(amplitudes: amplitudes, positions: positions, probeCount: n, iterations: iterations,
                                    stepSize: stepSize, normalizationMinimum: normalizationMinimum,
@@ -474,93 +466,76 @@ public enum MultislicePtychography {
         let props = try propagators(rows: probe.rows, columns: probe.columns, rowSampling: rowSampling,
                                     columnSampling: columnSampling, wavelength: wavelength,
                                     sliceThicknesses: sliceThicknesses.isEmpty ? [0] : sliceThicknesses)
-        let frame = Frame(rows: probe.rows, columns: probe.columns, objectRows: object.rows, objectColumns: object.columns)
+        let rows = probe.rows, columns = probe.columns, fft = FFT2D(rows: rows, columns: columns)
         var or = object.real, oi = object.imaginary, pr = probe.real, pi = probe.imaginary
         var errors = [Double]()
         let m = normalizationMinimum
-        let initialAperture = fixProbeAperture ? fourierAmplitude(probe.real, probe.imaginary, frame.fft) : []
+        let initialAperture = fixProbeAperture ? fourierAmplitude(probe.real, probe.imaginary, fft) : []
 
-        func propagate(_ re: inout [Double], _ im: inout [Double], slice s: Int, conjugate: Bool) {
-            frame.fft.transform(&re, &im, inverse: false)
+        /// The wave (`re`, `im`) through the free space after slice `s`, or back.
+        @Sendable func propagate(_ re: UnsafeMutablePointer<Double>, _ im: UnsafeMutablePointer<Double>, slice s: Int, conjugate: Bool,
+                                 scratch: UnsafeMutablePointer<Double>) {
+            fft.transform(real: re, imaginary: im, inverse: false, scratch: scratch)
             for k in 0..<n {
                 let a = props.real[s*n+k], b = conjugate ? -props.imaginary[s*n+k] : props.imaginary[s*n+k]
                 let x = re[k], y = im[k]
                 re[k] = x*a - y*b; im[k] = x*b + y*a
             }
-            frame.fft.transform(&re, &im, inverse: true)
+            fft.transform(real: re, imaginary: im, inverse: true, scratch: scratch)
         }
 
-        for _ in 0..<iterations {
-            var onr = [Double](repeating: 0, count: or.count), oni = onr, pn = onr
-            var pnr = [Double](repeating: 0, count: n), pni = pnr, on = pnr
+        let sums = LayeredSums(positions: count, layers: slices, planes: slices, probes: 1, rows: rows, columns: columns,
+                               objectRows: object.rows, objectColumns: object.columns, scratch: fft.usesDFT)
+        defer { sums.free() }
+        let rowFrequency = (0..<rows).map { frequency($0, rows) }, columnFrequency = (0..<columns).map { frequency($0, columns) }
+        for iteration in 0..<iterations {
             var spectrumRe = pr, spectrumIm = pi
-            frame.fft.transform(&spectrumRe, &spectrumIm, inverse: false)
-            var error = 0.0
-            for pattern in 0..<count {
-                let centre = frame.centre(positions[pattern])
-                let indices = frame.indices(centre.rr, centre.cc)
-                // forward
-                var wavesRe = [[Double]](), wavesIm = [[Double]]()       // probe entering each slice
-                var patchRe = [[Double]](), patchIm = [[Double]]()       // object patch of each slice
-                var current = frame.shifted(spectrumRe, spectrumIm, centre.dr, centre.dc)
-                var overlapRe = current.re, overlapIm = current.im
+            fft.transform(&spectrumRe, &spectrumIm, inverse: false)
+            let spectrum = [(re: spectrumRe, im: spectrumIm)]
+            let error = try sums.iterate(object: (or, oi), check: { try checkCancelled(isCancelled) }) { pattern, slot, at, or, oi in
+                let centre = nearestPixel(positions[pattern])
+                sums.patches.set(slot: slot, row: centre.row, column: centre.column)
+                // forward: the wave entering each slice, where that slice's terms will go; `fr`, `fi` is the running wave
+                let fr = at.probeRe(0), fi = at.probeIm(0), term = at.error
+                multiplyRamp(spectrum, rowFrequency, columnFrequency, centre.rowFraction, centre.columnFraction) { _ in (fr, fi) }
+                fft.transform(real: fr, imaginary: fi, inverse: true, scratch: at.scratch)
                 for s in 0..<slices {
-                    wavesRe.append(current.re); wavesIm.append(current.im)
-                    var tr = [Double](repeating: 0, count: n), ti = tr
-                    for k in 0..<n { tr[k] = or[s*plane+indices[k]]; ti[k] = oi[s*plane+indices[k]] }
-                    patchRe.append(tr); patchIm.append(ti)
-                    overlapRe = [Double](repeating: 0, count: n); overlapIm = overlapRe
-                    for k in 0..<n {
-                        overlapRe[k] = current.re[k]*tr[k]-current.im[k]*ti[k]; overlapIm[k] = current.re[k]*ti[k]+current.im[k]*tr[k]
+                    let wr = at.objectRe(s), wi = at.objectIm(s)
+                    sums.patches.forEachPixel(slot: slot) { k, j in
+                        let a = fr[k], b = fi[k], c = or[s*plane+j], d = oi[s*plane+j]
+                        wr[k] = a; wi[k] = b
+                        fr[k] = a*c-b*d; fi[k] = a*d+b*c
                     }
-                    if s + 1 < slices {
-                        propagate(&overlapRe, &overlapIm, slice: s, conjugate: false)
-                        current = (overlapRe, overlapIm)
-                    }
+                    if s + 1 < slices { propagate(fr, fi, slice: s, conjugate: false, scratch: at.scratch) }
                 }
                 // detector
-                var fr = overlapRe, fi = overlapIm
-                frame.fft.transform(&fr, &fi, inverse: false)
+                fft.transform(real: fr, imaginary: fi, inverse: false, scratch: at.scratch)
                 for k in 0..<n {
                     let magnitude = hypot(fr[k], fi[k]), measured = amplitudes[pattern*n+k]
-                    error += (measured-magnitude)*(measured-magnitude)
+                    term[k] = (measured-magnitude)*(measured-magnitude)
                     let angle = atan2(fi[k], fr[k])
                     fr[k] = measured*cos(angle)-fr[k]; fi[k] = measured*sin(angle)-fi[k]
                 }
-                frame.fft.transform(&fr, &fi, inverse: true)
+                fft.transform(real: fr, imaginary: fi, inverse: true, scratch: at.scratch)
                 // backward
                 for s in stride(from: slices-1, through: 0, by: -1) {
-                    for k in 0..<n {
-                        let j = s*plane+indices[k]
-                        onr[j] += wavesRe[s][k]*fr[k]+wavesIm[s][k]*fi[k]; oni[j] += wavesRe[s][k]*fi[k]-wavesIm[s][k]*fr[k]
-                        pn[j] += wavesRe[s][k]*wavesRe[s][k]+wavesIm[s][k]*wavesIm[s][k]
+                    let gr = at.objectRe(s), gi = at.objectIm(s), weight = at.weight(s)
+                    sums.patches.forEachPixel(slot: slot) { k, j in
+                        let w0 = gr[k], w1 = gi[k], a = fr[k], b = fi[k], c = or[s*plane+j], d = oi[s*plane+j]
+                        gr[k] = w0*a+w1*b; gi[k] = w0*b-w1*a
+                        weight[k] = w0*w0+w1*w1
+                        fr[k] = a*c + b*d; fi[k] = b*c - a*d            // exit *= conj(object patch)
                     }
-                    for k in 0..<n {            // exit *= conj(object patch)
-                        let a = fr[k], b = fi[k], c = patchRe[s][k], d = patchIm[s][k]
-                        fr[k] = a*c + b*d; fi[k] = b*c - a*d
-                    }
-                    if s > 0 {
-                        propagate(&fr, &fi, slice: s-1, conjugate: true)
-                    } else {
-                        for k in 0..<n {
-                            pnr[k] += fr[k]; pni[k] += fi[k]
-                            on[k] += patchRe[0][k]*patchRe[0][k]+patchIm[0][k]*patchIm[0][k]
-                        }
-                    }
+                    if s > 0 { propagate(fr, fi, slice: s-1, conjugate: true, scratch: at.scratch) }
                 }
+                sums.patches.forEachPixel(slot: slot) { k, j in at.objectIntensity[k] = or[j]*or[j]+oi[j]*oi[j] }
             }
-            for s in 0..<slices {
-                let range = s*plane..<(s+1)*plane
-                var re = Array(or[range]), im = Array(oi[range])
-                applyObjectUpdate(&re, &im, Array(onr[range]), Array(oni[range]), Array(pn[range]),
-                                  step: stepSize, m: m)
-                or.replaceSubrange(range, with: re); oi.replaceSubrange(range, with: im)
-            }
+            for s in 0..<slices { applyObjectUpdate(&or, &oi, plane: s, sums, step: stepSize, m: m) }
             if !fixProbe {
-                let maximum = on.max()!
+                let maximum = sums.objectIntensity.maximum
                 for k in 0..<n {
-                    let w = stepSize * updateNormalization(on[k], maximum, m)
-                    pr[k] += w*pnr[k]; pi[k] += w*pni[k]
+                    let w = stepSize * updateNormalization(sums.objectIntensity.pointer[k], maximum, m)
+                    pr[k] += w*sums.probeRe.pointer[k]; pi[k] += w*sums.probeIm.pointer[k]
                 }
             }
             if identicalSlices {
@@ -572,8 +547,8 @@ public enum MultislicePtychography {
             }
             for j in or.indices { threshold(&or[j], &oi[j], pure: purePhaseObject) }
             if !fixProbe {
-                if fixProbeCenterOfMass { centerOfMassConstraint(&pr, &pi, frame.fft) }
-                if fixProbeAperture { apertureConstraint(&pr, &pi, frame.fft, aperture: initialAperture) }
+                if fixProbeCenterOfMass { centerOfMassConstraint(&pr, &pi, fft) }
+                if fixProbeAperture { apertureConstraint(&pr, &pi, fft, aperture: initialAperture) }
                 if constrainProbeAmplitude {
                     amplitudeConstraint(&pr, &pi, rows: probe.rows, columns: probe.columns,
                                         radius: probeAmplitudeRelativeRadius, width: probeAmplitudeRelativeWidth)
@@ -581,6 +556,7 @@ public enum MultislicePtychography {
             }
             if let mask = probeSupportMask { supportConstraint(&pr, &pi, mask: mask) }     // not gated on fix_probe (py4DSTEM)
             errors.append(error/intensity)
+            progress?(iteration + 1, iterations)
         }
         return try Result(object: PtychographyStack(count: slices, rows: object.rows, columns: object.columns, real: or, imaginary: oi),
                           probe: PtychographyArray(rows: probe.rows, columns: probe.columns, real: pr, imaginary: pi),

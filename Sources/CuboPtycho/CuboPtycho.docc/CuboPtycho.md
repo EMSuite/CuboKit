@@ -13,11 +13,13 @@ CPU ptychography preprocessing, probe construction and single-slice, mixed-state
 - ``PtychographyPreparation``
 - ``PtychographyPreparationOptions``
 - ``PreparedPtychography``
+- ``PreparedPtychographyStream``
 - ``PtychographyScanGeometry``
 - ``PtychographyOrigins``
 - ``PtychographyPadding``
 - ``PtychographyShift``
 - ``PtychographyAmplitudes``
+- ``PtychographyAmplitudeStream``
 
 ### Processing
 

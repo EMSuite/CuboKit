@@ -98,7 +98,7 @@ let braggPeaks = try BraggDisks.detect(DetectorImage(detectorRows: 48, detectorC
                                        kernel: braggKernel, options: braggOptions)
 check("BraggDisks.detect", braggPeaks.count == 2 && abs(braggPeaks[0].row - 24.3) < 0.2 && abs(braggPeaks[0].column - 23.6) < 0.2
       && abs(braggPeaks[1].row - 10) < 0.2 && braggPeaks[0].intensity > braggPeaks[1].intensity)
-check("BraggDiskOptions variants", BraggDiskOptions.mac4DSTEM.nonFinitePixels == .neighbourMedian
+try check("BraggDiskOptions variants", BraggDiskOptions.mac4DSTEM.nonFinitePixels == .neighbourMedian
       && BraggDiskOptions.detectorAdapted(detectorRows: 64, detectorColumns: 64).edgeBoundary == 2
       && ProbeRingHint.outerEdge(of: DetectorImage(detectorRows: 8, detectorColumns: 8, values: [Double](repeating: 0, count: 64), path: .cpu)) == nil)
 do {
@@ -111,7 +111,7 @@ do {
 }
 do {
     // The Float32 path, the funnel and the non-finite fill (CuboBragg 0.6.0).
-    let image = DetectorImage(detectorRows: 48, detectorColumns: 48, values: braggValues, path: .cpu)
+    let image = try DetectorImage(detectorRows: 48, detectorColumns: 48, values: braggValues, path: .cpu)
     let detector = try BraggDetector(kernel: braggKernel)
     var singleOptions = braggOptions
     singleOptions.precision = .single
@@ -144,8 +144,8 @@ do {
     check("BraggDetector.detect(UnsafeBufferPointer<Float>)", detectedFloat == viaFloat.peaks)
     var filled: [Double] = [1, 2, 3, .nan, 5, 6, 7, 8, 9]
     var filledFloat: [Float] = [1, 2, 3, .infinity, 5, 6, 7, 8, 9]
-    check("BraggDetector.fillNonFinite(Double)", BraggDetector.fillNonFinite(&filled, rows: 3, columns: 3) == 1 && filled[3] == 5)
-    check("BraggDetector.fillNonFinite(Float)", BraggDetector.fillNonFinite(&filledFloat, rows: 3, columns: 3) == 1 && filledFloat[3] == 5)
+    try check("BraggDetector.fillNonFinite(Double)", BraggDetector.fillNonFinite(&filled, rows: 3, columns: 3) == 1 && filled[3] == 5)
+    try check("BraggDetector.fillNonFinite(Float)", BraggDetector.fillNonFinite(&filledFloat, rows: 3, columns: 3) == 1 && filledFloat[3] == 5)
     var mapOptions = BraggDiskOptions()
     mapOptions.correlationSigma = 0; mapOptions.subpixel = .pixel; mapOptions.edgeBoundary = 1; mapOptions.minimumPeakSpacing = 0
     var map = [Double](repeating: 0, count: 100); map[55] = 3; map[22] = 1
@@ -159,7 +159,7 @@ do {
         let oddKernel = try ProbeKernel.sigmoid(oddProbe, innerRadius: 2, outerRadius: 4, origin: (11, 10))
         var odd = [Double](repeating: 0, count: 22 * 21)
         for i in 0..<22 { for j in 0..<21 { odd[i * 21 + j] = 100 / (1 + exp(4 * (hypot(Double(i) - 11.3, Double(j) - 9.6) - 2))) } }
-        let oddImage = DetectorImage(detectorRows: 22, detectorColumns: 21, values: odd, path: .cpu)
+        let oddImage = try DetectorImage(detectorRows: 22, detectorColumns: 21, values: odd, path: .cpu)
         let oddDetector = try BraggDetector(kernel: oddKernel)
         var oddDouble = BraggDiskOptions()
         oddDouble.minimumPeakSpacing = 4
@@ -192,7 +192,7 @@ do {
     var basisOptions = StrainBasisOptions()
     basisOptions.subpixel = .parabolic
     let chosen = try StrainMapping.chooseBasisVectors(histogram: histogram, options: basisOptions)
-    check("StrainMapping scan-level", map.valid.allSatisfy { $0 } && map.exx.allSatisfy { abs($0) < 1e-12 } && histogram.rows == 32
+    try check("StrainMapping scan-level", map.valid.allSatisfy { $0 } && map.exx.allSatisfy { abs($0) < 1e-12 } && histogram.rows == 32
           && chosen.directions.count == chosen.maxima.count && BraggDiskOptions().tieOrder == .rasterOrder
           && (StrainMapping.centredPeaks(BraggVectors(scanRows: 1, scanColumns: 1, peaks: [[]]), origin: LatticeVector(row: 0, column: 0)).count == 1))
 } catch {
@@ -265,6 +265,18 @@ do {
     check("CuboPtycho error normalisation and position correction", normalized.errors.count == 1 && energyNormalized.errors.count == 1
           && corrected.positions.count == prepared.positions.count && corrected.errors.count == 1
           && PtychographyPositionCorrection().stepSize == 0.5)
+    // Amplitudes held as Float32 or made again from the cube in every iteration: the same result.
+    let streamed = try await PtychographyPreparation.prepareStream(
+        source: eager, origins: .uniform(row: 0.3, column: -0.2), geometry: PtychographyScanGeometry(scanSamplingRow: 1, scanSamplingColumn: 1),
+        objectSamplingRow: 0.5, objectSamplingColumn: 0.5, wavelength: 0.025, semiangle: 10, memoryLimit: 0)
+    let held: PtychographyAmplitudeStream = try await PtychographyPreparation.amplitudeStream(from: eager, origins: .uniform(row: 0.3, column: -0.2))
+    let fromCube = try await SingleslicePtychography.reconstructSingle(amplitudes: streamed.amplitudes, positions: streamed.positions,
+                                                                       object: streamed.object, probe: streamed.probe, iterations: 1)
+    let fromMemory = try await SingleslicePtychography.reconstructSingle(amplitudes: held, positions: streamed.positions,
+                                                                         object: streamed.object, probe: streamed.probe, iterations: 1)
+    check("CuboPtycho amplitude stream", held.isHeld && !streamed.amplitudes.isHeld && fromCube.errors == fromMemory.errors
+          && fromCube.object.real == fromMemory.object.real
+          && PtychographyAmplitudeStream.heldByteCount(for: eager.shape) == prepared.amplitudes.values.count * 4)
     // App options: the object amplitude toggle and the higher-order probe terms.
     let terms = PtychographyAberrationTerm.polar(radialOrder: 2, angularOrder: 3, magnitude: 1000, azimuth: 0.1)
         + [PtychographyAberrationTerm(radialOrder: 6, angularOrder: 0, coefficient: 1e9)]
@@ -411,7 +423,7 @@ check("OriginMap.replacingNaNWithMean fills NaN with the mean of the rest",
 // Friedel: a pattern point-symmetric about the half-integer centre (3.5, 3.5) of an 8 x 8 detector.
 let half: [Double] = [1, 2, 5, 9, 9, 5, 2, 1]
 let symmetric = (0..<64).map { half[$0 / 8] * half[$0 % 8] }
-let symmetricImage = DetectorImage(detectorRows: 8, detectorColumns: 8, values: symmetric, path: .cpu)
+let symmetricImage = try DetectorImage(detectorRows: 8, detectorColumns: 8, values: symmetric, path: .cpu)
 let friedel = try FriedelOrigin.origin(of: symmetricImage)
 check("FriedelOrigin.origin of a point-symmetric pattern returns its centre",
       abs(friedel.row - 3.5) < 1e-9 && abs(friedel.column - 3.5) < 1e-9)
@@ -428,7 +440,7 @@ check("FriedelOrigin: an upsampleFactor of 2 is invalidInput",
       await isInvalidInput { _ = try FriedelOrigin.origin(of: symmetricImage, upsampleFactor: 2) })
 // Beamstop: a 12 x 12 pattern of 100 with a dark 4 x 4 block at the corner (connected to the border).
 let inBlock = { (k: Int) in k / 12 < 4 && k % 12 < 4 }
-let beamstopImage = DetectorImage(detectorRows: 12, detectorColumns: 12, values: (0..<144).map { inBlock($0) ? 0.0 : 100.0 }, path: .cpu)
+let beamstopImage = try DetectorImage(detectorRows: 12, detectorColumns: 12, values: (0..<144).map { inBlock($0) ? 0.0 : 100.0 }, path: .cpu)
 let beamstop = try BeamstopMask.make(from: beamstopImage)
 check("BeamstopMask.make: true on the dark border-connected block, false at the centre",
       beamstop.count == 144 && (0..<144).allSatisfy { !inBlock($0) || beamstop[$0] } && !beamstop[6 * 12 + 6])
@@ -438,7 +450,7 @@ check("BeamstopMask.make without the edges: the block only", (0..<144).allSatisf
 check("BeamstopMask.make: a NaN pattern is invalidInput",
       await isInvalidInput { _ = try BeamstopMask.make(from: DetectorImage(detectorRows: 2, detectorColumns: 2, values: [1, .nan, 1, 1], path: .cpu)) })
 // The vacuum probe, from the 32 x 33 disk above in a 2 x 2 scan whose position s holds (s + 1) times the disk.
-let diskImage = DetectorImage(detectorRows: 32, detectorColumns: 33, values: disk, path: .cpu)
+let diskImage = try DetectorImage(detectorRows: 32, detectorColumns: 33, values: disk, path: .cpu)
 let vacuumShape = try CubeShape(scanRows: 2, scanColumns: 2, detectorRows: 32, detectorColumns: 33)
 let sameDisk = try MemoryCube(shape: vacuumShape, values: (0..<4).flatMap { _ in disk.map(Float.init) })
 let scaledDisk = try MemoryCube(shape: vacuumShape, values: (0..<4).flatMap { s in disk.map { Float($0) * Float(s + 1) } })
@@ -504,10 +516,10 @@ do {
     let hpFrame: [Float] = (0..<20).map { (i: Int) -> Float in Float((i * 37) % 11) + (i == 3 ? 50 : 0) }
     var hpPlanned = hpFrame
     let replacer = try HotPixelFilter.Replacer(rows: 4, columns: 5, mask: hpMask)
-    replacer.apply(to: &hpPlanned)
+    try replacer.apply(to: &hpPlanned)
     let hpWant = try HotPixelFilter.replacing(hpFrame, rows: 4, columns: 5, mask: hpMask)
     var hpPadded = [Float(-1)] + hpFrame
-    hpPadded.withUnsafeMutableBufferPointer { replacer.apply(to: $0, base: 1) }
+    try hpPadded.withUnsafeMutableBufferPointer { try replacer.apply(to: $0, base: 1) }
     check("HotPixelFilter.Replacer equals replacing", hpPlanned == hpWant && Array(hpPadded.dropFirst()) == hpWant
           && hpPadded[0] == -1 && replacer.rows == 4 && replacer.columns == 5)
     do { _ = try HotPixelFilter.Replacer(rows: 2, columns: 2, mask: [true]); check("HotPixelFilter.Replacer mask size", false) }
@@ -728,7 +740,7 @@ do {
         lattice.append(LatticePeak(row: 10 * hh + kk, column: 10 * kk - 0.5 * hh, intensity: 1, h: hh, k: kk))
     }
     let robust = try LatticeStrain.fitRobust(lattice)
-    let rotated = StrainFrame.rotate(exx: [0.01], eyy: [0.02], exy: [0], theta: [0], rotation: .pi / 2, transposed: false)
+    let rotated = try StrainFrame.rotate(exx: [0.01], eyy: [0.02], exy: [0], theta: [0], rotation: .pi / 2, transposed: false)
     let rotatedOK = abs(rotated.exx[0] - 0.02) < 1e-12
     let indexingDiffers = StrainIndexing.nearestDirection != StrainIndexing.basisRounding()
     check("LatticeStrain.fitRobust and StrainFrame.rotate", robust != nil && rotatedOK && indexingDiffers)
@@ -758,6 +770,9 @@ do {
     let padded = try await CubeEditing.padDetector(of: eager, .outputSize(rows: 10, columns: 11))
     let resampled = try await CubeEditing.resampleDetector(of: eager, .factor(rows: 0.5, columns: 0.5), conserveSums: true, calibration: cal)
     let reshaped = try await CubeEditing.setScanShape(of: eager, rows: 4, columns: 3)
+    var tooLarge = false
+    do { _ = try await CubeEditing.binScan(of: eager, by: 3, memoryLimit: 8) } catch is MemoryCapExceeded { tooLarge = true }
+    check("CubeEditing keeps to the caller's memoryLimit", tooLarge && CubeEditing.defaultMemoryLimit > ResidentCube.defaultMemoryLimit)
     let swapped = try await CubeEditing.swapDetectorAxes(of: eager)
     let filtered = try await CubeEditing.medianFilterMaskedPixels(of: eager, mask: [Bool](repeating: false, count: 72), kernelWidth: 3)
     check("CubeEditing (bin, thin, pad, resample, reshape, swap, masked median)",
@@ -774,7 +789,7 @@ do {
     } else {
         check("ResidentCube.fits without a Metal device", !ResidentCube.fits(shape))
     }
-    let vectors = BraggVectors(scanRows: 3, scanColumns: 4, peaks: (0..<12).map { _ in [BraggPeak(row: 2, column: 2, intensity: 1)] })
+    let vectors = try BraggVectors(scanRows: 3, scanColumns: 4, peaks: (0..<12).map { _ in [BraggPeak(row: 2, column: 2, intensity: 1)] })
     let braggMask = try BraggMasking.mask(vectors: vectors, scanRow: 0, scanColumn: 0, detectorRows: 8, detectorColumns: 9, radius: 1)
     let average = try await BraggMasking.localAverage(of: eager, scanRow: 1, scanColumn: 1, braggMask: (vectors, 1))
     let lattice = try BraggMasking.latticeMask(detectorRows: 8, detectorColumns: 9, g1: (3, 0), g2: (0, 3), radius: 0.6, origin: (4, 4), maximumDistance: 4)
@@ -791,7 +806,7 @@ do {
     let polar = try polarCube.transform(pattern: Array(values[0..<72]), origin: (3.5, 4), ellipse: nil)
     let profile = try RadialBackground.profile(of: polar)
     check("PolarCube and RadialBackground", polarCube.annularCount == 12 && polarCube.radialCount > 0 && profile.count == polarCube.radialCount)
-    let radius = RadialBackground.ellipticalRadius(detectorRows: 8, detectorColumns: 9, origin: (3.5, 4), ellipse: nil)
+    let radius = try RadialBackground.ellipticalRadius(detectorRows: 8, detectorColumns: 9, origin: (3.5, 4), ellipse: nil)
     check("RadialBackground.ellipticalRadius", radius.count == 72)
 
     let canonical = EllipseFit.canonical(a: 5, b: 3, theta: 0.4)

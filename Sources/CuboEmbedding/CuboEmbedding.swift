@@ -23,3 +23,22 @@ public enum EmbeddingError: Error, Sendable, Equatable, CustomStringConvertible 
         }
     }
 }
+
+/// Whether `count` values fill a `rows × columns` matrix: false, not a trap, for a negative extent or a product past `Int`.
+func fills(_ count: Int, rows: Int, columns: Int) -> Bool {
+    guard rows >= 0, columns >= 0 else { return false }
+    let (product, overflow) = rows.multipliedReportingOverflow(by: columns)
+    return !overflow && product == count
+}
+
+/// A limit in a refusal: "2.0 GB".
+func gigabytes(_ bytes: Int) -> String { String(format: "%.1f GB", Double(bytes) / 1e9) }
+
+/// Whether `matrices` of `rows × columns` Doubles are worth asking the memory for: their size fits an `Int` and `limit` bytes
+/// (half of the physical memory by default). An allocation beyond the memory ends the program, so a slip in a count is refused before it.
+func isAllocatable(rows: Int, columns: Int, matrices: Int = 1,
+                   limit: Int = Int(clamping: ProcessInfo.processInfo.physicalMemory / 2)) -> Bool {
+    let (one, tooLarge) = rows.multipliedReportingOverflow(by: columns)
+    let (all, tooMany) = one.multipliedReportingOverflow(by: matrices)
+    return !tooLarge && !tooMany && all <= limit / MemoryLayout<Double>.stride
+}

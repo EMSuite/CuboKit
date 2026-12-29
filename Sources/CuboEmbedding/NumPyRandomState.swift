@@ -48,9 +48,11 @@ public struct NumPyRandomState: Sendable {
     }
 
     /// `randint(upperBound)` for `1 <= upperBound <= 2³²`: masked rejection on 32-bit draws, as NumPy's legacy bounded integers.
-    /// Traps (a precondition) outside that range; the callers inside the kit pass counts they have checked.
-    public mutating func randint(_ upperBound: Int) -> Int {
-        precondition(upperBound >= 1 && upperBound <= 1 << 32, "randint: upperBound out of range")
+    /// Throws ``FeaturizationError/invalidInput(_:)`` outside that range, as NumPy raises, and draws nothing.
+    public mutating func randint(_ upperBound: Int) throws -> Int {
+        guard upperBound >= 1, upperBound <= 1 << 32 else {
+            throw FeaturizationError.invalidInput("randint needs an upper bound in 1...2^32 (\(upperBound))")
+        }
         let range = UInt32(truncatingIfNeeded: upperBound - 1)
         if range == 0 { return 0 }
         var mask = range
@@ -78,12 +80,20 @@ public struct NumPyRandomState: Sendable {
 
     /// `choice(p.count, p=p)` for one draw: the cumulative sum, normalised by its last entry, searched with `side="right"` for one
     /// `random_sample()`.
-    /// `probabilities` must not be empty (a precondition traps); the callers inside the kit pass non-empty ones.
-    public mutating func choice(probabilities p: [Double]) -> Int {
+    /// Throws ``FeaturizationError/invalidInput(_:)`` and draws nothing when `probabilities` is empty, holds a negative or
+    /// non-finite value, or does not have a positive finite sum (NumPy raises there too; it also asks for a sum of 1, which
+    /// this call reaches by dividing).
+    public mutating func choice(probabilities p: [Double]) throws -> Int {
+        guard !p.isEmpty, p.allSatisfy({ $0.isFinite && $0 >= 0 }) else {
+            throw FeaturizationError.invalidInput("choice needs at least one probability, each finite and not negative")
+        }
         var cdf = [Double](repeating: 0, count: p.count)
         var running = 0.0
         for i in 0..<p.count { running += p[i]; cdf[i] = running }
         let last = cdf[p.count - 1]
+        guard last > 0, last.isFinite else {
+            throw FeaturizationError.invalidInput("the probabilities of choice need a positive finite sum (\(last))")
+        }
         for i in 0..<p.count { cdf[i] /= last }
         let u = randomSample()
         var low = 0, high = p.count

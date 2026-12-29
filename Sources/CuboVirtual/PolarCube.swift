@@ -134,8 +134,10 @@ public struct PolarCube: Sendable {
         guard sampling.maskThreshold > 0 else {
             throw CuboVirtualError.invalidInput("the mask threshold must be positive, not \(sampling.maskThreshold)")
         }
-        if let m = detectorMask, m.count != detectorRows * detectorColumns {
-            throw CuboVirtualError.maskLengthMismatch(expected: detectorRows * detectorColumns, received: m.count)
+        let count = try checkedMapCount("A polar cube's detector", rows: detectorRows, columns: detectorColumns,
+                                        elementBytes: MemoryLayout<Double>.stride)
+        if let m = detectorMask, m.count != count {
+            throw CuboVirtualError.maskLengthMismatch(expected: count, received: m.count)
         }
         let qmax = sampling.maximumRadius ?? Double(min(detectorRows, detectorColumns)) / 2.0.squareRoot()
         guard qmax.isFinite else { throw CuboVirtualError.invalidInput("the maximum radius must be finite") }
@@ -324,20 +326,30 @@ public struct PolarCube: Sendable {
 
     /// Every pattern of `source` in polar coordinates, tile by tile and positions in parallel. A constant origin and ellipse
     /// share one geometry. `isCancelled` is asked before each tile and throws `CancellationError`; `progress` receives the
-    /// fraction of scan rows done.
+    /// fraction of scan rows done. A polar cube that would take more than `memoryLimit` bytes (half the physical memory by default),
+    /// together with a `source` that is itself held in memory, throws `CuboVirtualError.invalidInput` before anything is read.
     public func transform(source: some CubeSource, calibration: Calibration, tiling: ScanTiling = .automatic,
+                          memoryLimit: Int = MemoryCapExceeded.defaultCap(),
                           isCancelled: (@Sendable () -> Bool)? = nil,
                           progress: (@Sendable (Double) -> Void)? = nil) async throws -> PolarCubeData {
+        try await withInterruption(isCancelled) {
+            try await transformed(source, calibration: calibration, tiling: tiling, memoryLimit: memoryLimit, progress: progress)
+        }
+    }
+
+    private func transformed(_ source: some CubeSource, calibration: Calibration, tiling: ScanTiling, memoryLimit: Int,
+                             progress: (@Sendable (Double) -> Void)?) async throws -> PolarCubeData {
         let shape = source.shape
         try requireDetector(of: shape)
         let size = annularCount * radialCount
-        // the whole result lives in memory (Double value and Bool validity per cell); the cap is that of ResidentCube.availability,
-        // half the physical memory, less what a source held in memory already takes (CuboKit#90)
+        // the whole result lives in memory (Double value and Bool validity per cell); the cap covers it and what a
+        // source held in memory already takes (CuboKit#90)
         let (total, overflow) = shape.scanCount.multipliedReportingOverflow(by: size)
         let (bytes, bytesOverflow) = total.multipliedReportingOverflow(by: MemoryLayout<Double>.stride + MemoryLayout<Bool>.stride)
         let held = (source as? MemoryCube)?.byteCount ?? (source as? ResidentCube)?.byteCount ?? 0
-        guard !overflow, !bytesOverflow, bytes <= Int(clamping: ProcessInfo.processInfo.physicalMemory / 2) - held else {
-            throw CuboVirtualError.invalidInput("the polar cube of \(shape.scanCount) patterns of \(size) cells would not fit in memory"
+        let (together, sumOverflow) = bytes.addingReportingOverflow(held)
+        guard !overflow, !bytesOverflow, !sumOverflow, together <= memoryLimit else {
+            throw CuboVirtualError.invalidInput("the polar cube of \(shape.scanCount) patterns of \(size) cells would not fit in \(String(format: "%.1f GB", Double(memoryLimit) / 1e9))"
                 + (held > 0 ? " beside the \(held / 1_000_000) MB cube already held" : ""))
         }
         let constantPlacement: Bool = {
@@ -352,8 +364,7 @@ public struct PolarCube: Sendable {
         var valid = [Bool](); valid.reserveCapacity(shape.scanCount * size)
         let dc = shape.detectorCount
         for range in try tiling.ranges(for: shape) {
-            if isCancelled?() == true { throw CancellationError() }
-            try Task.checkCancellation()
+            try checkInterrupted()
             let tile = try await source.readScanTile(rows: range)
             let first = range.lowerBound
             let places: [(origin: (row: Double, column: Double), ellipse: (a: Double, b: Double, theta: Double)?)] = shared != nil ? [] :

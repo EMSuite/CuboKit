@@ -13,12 +13,12 @@ import CuboCore
 
     @Test func edgeModesMatchScipy() throws {
         let f = try GaussianFilter(sigma: 1.7)
-        let r = f.apply(image, rows: 3, columns: 4, edge: .reflect)
-        let n = f.apply(image, rows: 3, columns: 4)
+        let r = try f.apply(image, rows: 3, columns: 4, edge: .reflect)
+        let n = try f.apply(image, rows: 3, columns: 4)
         let gapReflect = zip(r, reflect).map { abs($0 - $1) }.max()!, gapNearest = zip(n, nearest).map { abs($0 - $1) }.max()!
         print("GaussianFilter edge gaps: reflect \(gapReflect), nearest \(gapNearest), tolerance 1e-13")
         #expect(gapReflect <= 1e-13 && gapNearest <= 1e-13)
-        #expect(n == f.apply(image, rows: 3, columns: 4, edge: .nearest))
+        #expect(try n == f.apply(image, rows: 3, columns: 4, edge: .nearest))
     }
 }
 
@@ -34,7 +34,7 @@ import CuboCore
         }
         let filter = try GaussianFilter(sigma: sigma)
         #expect(filter.kernel == SciPyKernels.gaussianWeights(sigma: sigma))
-        #expect(filter.apply(image, rows: rows, columns: columns, edge: .reflect)
+        #expect(try filter.apply(image, rows: rows, columns: columns, edge: .reflect)
                 == SciPyKernels.gaussianFilter2D(image, rows: rows, columns: columns, sigma: sigma))
     }
 }

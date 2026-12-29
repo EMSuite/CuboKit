@@ -126,9 +126,12 @@ public struct CubeViewGeometry: Sendable, Equatable {
     }
 
     /// The view of one full source pattern (`source.detectorRows x source.detectorColumns`, row-major): the crop, then the
-    /// bin sums, each block accumulated in Double and rounded once to Float32.
-    public func viewOfPattern(_ pattern: [Float]) -> [Float] {
-        precondition(pattern.count == source.detectorCount, "a source pattern has \(source.detectorCount) values")
+    /// bin sums, each block accumulated in Double and rounded once to Float32. Throws `CuboError.valueCountMismatch` for a pattern
+    /// of another size.
+    public func viewOfPattern(_ pattern: [Float]) throws -> [Float] {
+        guard pattern.count == source.detectorCount else {
+            throw CuboError.valueCountMismatch(expected: source.detectorCount, received: pattern.count)
+        }
         let bin = specification.detectorBin
         let crop = readDetectorCrop
         let rows = crop?.rows ?? source.detectorRows, columns = crop?.columns ?? source.detectorColumns
@@ -186,7 +189,7 @@ public actor ViewedCube<Base: CubeSource>: CubeSource {
         var out = [Float](); out.reserveCapacity(rows.count * shape.elementsPerScanRow)
         for r in 0..<rows.count { for c in 0..<shape.scanColumns {
             let start = (r * geometry.source.scanColumns + c + columnShift) * sourceDetector
-            out.append(contentsOf: geometry.viewOfPattern(Array(tile.values[start..<(start + sourceDetector)])))
+            out.append(contentsOf: try geometry.viewOfPattern(Array(tile.values[start..<(start + sourceDetector)])))
         } }
         return try ScanTile(shape: shape, rows: rows, values: out)
     }

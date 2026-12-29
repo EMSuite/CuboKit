@@ -103,7 +103,7 @@ import Testing
         var worstMap = 0.0, worstFourier = 0.0, worstPosition = 0.0, worstIntensity = 0.0, peaksChecked = 0
         for (rows, columns, sigma) in [(22, 21, 0.0), (22, 21, 1.5), (165, 40, 0.0), (165, 40, 2.0), (40, 56, 0.0)] {
             #expect(!FloatFFT2D.supports(rows: rows, columns: columns), "\(rows) × \(columns) should need Bluestein")
-            let kernel = DetectorImage(detectorRows: rows, detectorColumns: columns,
+            let kernel = try DetectorImage(detectorRows: rows, detectorColumns: columns,
                                        values: (0..<(rows * columns)).map { s.kernel.values[$0 % 4096] }, path: .cpu)
             let detector = try BraggDetector(kernel: kernel)
             var o = BraggDiskOptions(); o.patternSigma = sigma
@@ -112,7 +112,7 @@ import Testing
             for pattern in s.patterns {
                 let values = (0..<(rows * columns)).map { Double(Float(pattern.values[$0 % 4096])) }
                 floats += values.map { Float($0) }
-                let image = DetectorImage(detectorRows: rows, detectorColumns: columns, values: values, path: .cpu)
+                let image = try DetectorImage(detectorRows: rows, detectorColumns: columns, values: values, path: .cpu)
                 let d = try detector.correlate(image, options: o)
                 let f = try detector.correlate(image, options: os)
                 let mapScale = d.real.max()!
@@ -168,14 +168,14 @@ import Testing
         var worstMap = 0.0, worstFourier = 0.0
         for (rows, columns, sigma) in [(64, 48, 0.0), (48, 64, 1.5), (16, 64, 0.0), (16, 16, 5.0), (32, 80, 2.0), (32, 32, 0.1)] {   // σ 0.1: radius 0
             // The S1 data tiled onto the grid: any values do, both precisions see the same ones.
-            let kernel = DetectorImage(detectorRows: rows, detectorColumns: columns,
+            let kernel = try DetectorImage(detectorRows: rows, detectorColumns: columns,
                                        values: (0..<(rows * columns)).map { s.kernel.values[$0 % 4096] }, path: .cpu)
             #expect(BraggDetector.supportsSinglePrecision(detectorRows: rows, detectorColumns: columns), "\(rows) × \(columns)")
             let detector = try BraggDetector(kernel: kernel)
             var o = BraggDiskOptions(); o.patternSigma = sigma
             for pattern in s.patterns {
                 let values = (0..<(rows * columns)).map { pattern.values[$0 % 4096] }
-                let image = DetectorImage(detectorRows: rows, detectorColumns: columns, values: values, path: .cpu)
+                let image = try DetectorImage(detectorRows: rows, detectorColumns: columns, values: values, path: .cpu)
                 let d = try detector.correlate(image, options: o)
                 var os = o; os.precision = .single
                 let f = try detector.correlate(image, options: os)
@@ -200,7 +200,7 @@ import Testing
             o.precision = precision
             for pattern in s.patterns {
                 let floats = pattern.values.map { Float($0) }
-                let widened = DetectorImage(detectorRows: 64, detectorColumns: 64, values: floats.map { Double($0) }, path: .cpu)
+                let widened = try DetectorImage(detectorRows: 64, detectorColumns: 64, values: floats.map { Double($0) }, path: .cpu)
                 let viaFloat = try floats.withUnsafeBufferPointer { try detector.detectWithFunnel($0, options: o) }
                 let viaImage = try detector.detectWithFunnel(widened, options: o)
                 #expect(viaFloat.peaks == viaImage.peaks && viaFloat.funnel == viaImage.funnel, "\(precision)")
@@ -375,7 +375,7 @@ import Testing
 
     // MARK: fillNonFinite
 
-    @Test func fillNonFiniteExact() {
+    @Test func fillNonFiniteExact() throws {
         // 3 × 4. NaN at (1,1): finite neighbours (8) 1,2,3,5,7,9,10,11 -> sorted, even count 8 -> mean of the 4th and 5th.
         // inf at (0,3) corner: neighbours (0,2)=4, (1,2)=8, (1,3)=12 -> odd count 3 -> 8. -inf at (2,0): neighbours
         // (1,0)=5, (1,1)=NaN(excluded), (2,1)=10 -> even count 2 -> mean 7.5.
@@ -385,33 +385,33 @@ import Testing
                                -.infinity, 10, 11, 13]
         // (1,1)'s finite neighbours: (0,0)=1,(0,1)=2,(0,2)=4,(1,0)=5,(1,2)=8,(2,0)=-inf excluded,(2,1)=10,(2,2)=11 -> 1,2,4,5,8,10,11: 7, median 5.
         var d = image
-        #expect(BraggDetector.fillNonFinite(&d, rows: 3, columns: 4) == 3)
+        #expect(try BraggDetector.fillNonFinite(&d, rows: 3, columns: 4) == 3)
         #expect(d == [1, 2, 4, 8, 5, 5, 8, 12, 7.5, 10, 11, 13])
         var f = image.map { Float($0) }
-        #expect(BraggDetector.fillNonFinite(&f, rows: 3, columns: 4) == 3)
+        #expect(try BraggDetector.fillNonFinite(&f, rows: 3, columns: 4) == 3)
         #expect(f == [1, 2, 4, 8, 5, 5, 8, 12, 7.5, 10, 11, 13])
         // Neighbours are read before any replacement: two adjacent NaNs do not feed each other.
         var pair: [Double] = [1, nan, nan, 4, 5, 6, 7, 8]   // 2 × 4
-        #expect(BraggDetector.fillNonFinite(&pair, rows: 2, columns: 4) == 2)
+        #expect(try BraggDetector.fillNonFinite(&pair, rows: 2, columns: 4) == 2)
         // (0,1): finite neighbours (0,0)=1,(1,0)=5,(1,1)=6,(1,2)=7 -> 1,5,6,7 -> 5.5. (0,2): (1,1)=6,(1,2)=7,(1,3)=8,(0,3)=4 -> 4,6,7,8 -> 6.5.
         #expect(pair == [1, 5.5, 6.5, 4, 5, 6, 7, 8])
         // No finite neighbour: 0.
         var alone: [Double] = [nan, nan, nan, nan, nan, nan, nan, nan, nan]
-        #expect(BraggDetector.fillNonFinite(&alone, rows: 3, columns: 3) == 9)
+        #expect(try BraggDetector.fillNonFinite(&alone, rows: 3, columns: 3) == 9)
         #expect(alone == [Double](repeating: 0, count: 9))
         var aloneFloat = [Float](repeating: .infinity, count: 9)
-        #expect(BraggDetector.fillNonFinite(&aloneFloat, rows: 3, columns: 3) == 9)
+        #expect(try BraggDetector.fillNonFinite(&aloneFloat, rows: 3, columns: 3) == 9)
         #expect(aloneFloat == [Float](repeating: 0, count: 9))
         // A finite image is untouched and counts 0 (including a sum that overflows).
         var big = [Float](repeating: Float.greatestFiniteMagnitude, count: 12)
-        #expect(BraggDetector.fillNonFinite(&big, rows: 3, columns: 4) == 0)
+        #expect(try BraggDetector.fillNonFinite(&big, rows: 3, columns: 4) == 0)
         #expect(big == [Float](repeating: Float.greatestFiniteMagnitude, count: 12))
         var clean: [Double] = (0..<12).map(Double.init)
-        #expect(BraggDetector.fillNonFinite(&clean, rows: 3, columns: 4) == 0)
+        #expect(try BraggDetector.fillNonFinite(&clean, rows: 3, columns: 4) == 0)
         #expect(clean == (0..<12).map(Double.init))
         // The result is what the correlation uses: neighbourMedian reproduces the explicit fill.
         var empty: [Double] = []
-        #expect(BraggDetector.fillNonFinite(&empty, rows: 0, columns: 0) == 0)
+        #expect(try BraggDetector.fillNonFinite(&empty, rows: 0, columns: 0) == 0)
     }
 }
 
@@ -485,7 +485,7 @@ enum SingleTolerance {
             let dr = Double(min(r, n - r)), dc = Double(min(c, n - c))
             k[r * n + c] = 1 / (1 + exp((hypot(dr, dc) - 6) / 0.8))
         } }
-        return DetectorImage(detectorRows: n, detectorColumns: n, values: k, path: .cpu)
+        return try! DetectorImage(detectorRows: n, detectorColumns: n, values: k, path: .cpu)
     }
 
     @Test func timings() async throws {
@@ -494,7 +494,7 @@ enum SingleTolerance {
         let kernel = Self.kernel()
         let patterns = (0..<16).map { Self.pattern(seed: UInt64($0 + 1)) }
         let detector = try BraggDetector(kernel: kernel)
-        let wideImages = patterns.map { p in DetectorImage(detectorRows: n, detectorColumns: n, values: p.map { Double($0) }, path: .cpu) }
+        let wideImages = try patterns.map { p in try DetectorImage(detectorRows: n, detectorColumns: n, values: p.map { Double($0) }, path: .cpu) }
         for (label, subpixel) in [("poly", BraggSubpixel.parabolic), ("multicorr", .multicorr)] {
             var o = BraggDiskOptions.mac4DSTEM
             o.subpixel = subpixel; o.edgeBoundary = 10; o.minimumPeakSpacing = 12

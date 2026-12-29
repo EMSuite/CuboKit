@@ -222,7 +222,7 @@ import CuboStrain
     @Test func frameRotationMatchesTheAppAndStrainConvention() throws {
         let exx = [0.01, -0.02, .nan], eyy = [0.0, 0.03, 0.5], exy = [0.004, -0.001, 0.2], theta = [0.002, -0.003, 0.1]
         // Hand values at 45 degrees: c = s = 1/sqrt2, so exx' = (exx + eyy)/2 - exy, eyy' = (exx + eyy)/2 + exy, exy' = (exx - eyy)/2.
-        let q = StrainFrame.rotate(exx: exx, eyy: eyy, exy: exy, theta: theta, rotation: .pi / 4, transposed: false)
+        let q = try StrainFrame.rotate(exx: exx, eyy: eyy, exy: exy, theta: theta, rotation: .pi / 4, transposed: false)
         for i in 0..<2 {
             close(q.exx[i], (exx[i] + eyy[i]) / 2 - exy[i], 1e-9, scale: 0.03)
             close(q.eyy[i], (exx[i] + eyy[i]) / 2 + exy[i], 1e-9, scale: 0.03)
@@ -231,7 +231,7 @@ import CuboStrain
         }
         #expect(q.exx[2].isNaN && q.eyy[2].isNaN && q.exy[2].isNaN)
         // Transposed: exx and eyy swap before rotating, theta changes sign; at 0 rad that is the plain swap.
-        let t = StrainFrame.rotate(exx: exx, eyy: eyy, exy: exy, theta: theta, rotation: 0, transposed: true)
+        let t = try StrainFrame.rotate(exx: exx, eyy: eyy, exy: exy, theta: theta, rotation: 0, transposed: true)
         #expect(Array(t.exx.prefix(2)) == Array(eyy.prefix(2)) && Array(t.eyy.prefix(2)) == Array(exx.prefix(2)) && t.exy.prefix(2) == exy.prefix(2))
         #expect(t.theta == theta.map { -$0 })
         // Sign convention: rotating a coordinateRotation = 0 strain by `rotation` equals LatticeStrain.strain with
@@ -240,7 +240,7 @@ import CuboStrain
         let local = LatticeBasis(g1: .init(row: 0.985 * g1.row + 0.1, column: g1.column + 0.05), g2: .init(row: g2.row - 0.04, column: 1.01 * g2.column))
         let raw = try LatticeStrain.strain(local: local, reference: reference)
         let angle = 0.37
-        let rotated = StrainFrame.rotate(exx: [raw.exx], eyy: [raw.eyy], exy: [raw.exy], theta: [raw.theta], rotation: angle, transposed: false)
+        let rotated = try StrainFrame.rotate(exx: [raw.exx], eyy: [raw.eyy], exy: [raw.exy], theta: [raw.theta], rotation: angle, transposed: false)
         let direct = try LatticeStrain.strain(local: local, reference: reference, coordinateRotation: -angle * 180 / .pi)
         close(rotated.exx[0], direct.exx, 1e-9, scale: 0.05); close(rotated.eyy[0], direct.eyy, 1e-9, scale: 0.05)
         close(rotated.exy[0], direct.exy, 1e-9, scale: 0.05); close(rotated.theta[0], direct.theta, 1e-9, scale: 0.05)

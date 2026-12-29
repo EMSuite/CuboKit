@@ -4,7 +4,7 @@ An embedding turns many patterns into a few numbers each and groups similar ones
 row-major `[Double]` matrices, one row for each pattern. Reading patterns from a cube and turning each into a feature
 vector is the caller's.
 
-``PCA/fit(_:rows:columns:components:variant:)`` returns a ``PCAResult``: the `mean`, the `components` (one row each, in
+``PCA/fit(_:rows:columns:components:variant:memoryLimit:)`` returns a ``PCAResult``: the `mean`, the `components` (one row each, in
 descending order of variance), `explainedVariance`, `explainedVarianceRatio` and the `scores`, which are the data projected
 on the components. ``PCA/transform(_:rows:result:)`` projects further rows on the same result.
 
@@ -25,7 +25,7 @@ print(result.labels)                                                    // [0, 0
 ```
 
 The default variant, ``PCA/Variant/scikitLearn``, follows scikit-learn 1.4.2, including its component signs.
-``PCA/Variant/diffractionEmbeddingApp`` follows mac4DSTEM's own Float32 numerics. ``KMeans/fitSeeded(_:rows:columns:groups:seed:maxIterations:isCancelled:)``
+``PCA/Variant/diffractionEmbeddingApp`` follows 4DSTEM Studio's own Float32 numerics. ``KMeans/fitSeeded(_:rows:columns:groups:seed:maxIterations:isCancelled:)``
 chooses the first centroids from a seed, as the app does. scikit-learn's random seeding is not provided.
 
 ## When the patterns do not fit in memory

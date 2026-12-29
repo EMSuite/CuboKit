@@ -9,7 +9,8 @@ public enum ParallaxError: Error, Sendable, Equatable {
     case degenerateData
     /// Inputs or arithmetic results contain NaN or infinity.
     case nonfiniteValues
-    /// The padded stacks of a streamed preprocessing would need `bytes`, above the caller's `limit` (both in bytes).
+    /// The padded stacks, the aligned images and their masks, or all of them would need `bytes`, above `limit` (the caller's
+    /// `memoryLimit` or `maximumStackBytes`, else the physical memory).
     case stackTooLarge(bytes: Int, limit: Int)
 }
 
@@ -50,7 +51,7 @@ public struct ParallaxPreprocessingResult: Sendable {
     /// The edge window placed in the padded frame (zero in the padding), `rows * columns` values.
     ///
     /// This is py4DSTEM's `_window_pad`, the initial real-space mask of every image, and the
-    /// window that ``ParallaxSubpixel/correctPositions(images:rows:columns:shifts:window:scanSampling:factor:sigmaPixels:lanczosOrder:lowpass:options:)``
+    /// window that ``ParallaxSubpixel/correctPositions(images:rows:columns:shifts:window:scanSampling:factor:sigmaPixels:lanczosOrder:lowpass:options:memoryLimit:isCancelled:progress:)``
     /// expects.
     public let paddedWindow: [Double]
 }
@@ -75,12 +76,14 @@ public enum ParallaxPreprocessing: Sendable {
     /// Sampling is inverse angstroms per detector pixel. The optional detector mask replaces
     /// threshold selection. The default retention matches Python; `.unwindowed` retains
     /// the source application's KDE input. Outputs use Double; the oracle's Float32 storage
-    /// introduces the documented `2e-6` regression tolerance.
+    /// introduces the documented `2e-6` regression tolerance. Stacks larger than `memoryLimit`
+    /// bytes (the physical memory by default) throw `stackTooLarge`.
     public static func prepare(_ values: [Double], shape: CubeShape,
         reciprocalSampling: ParallaxShift, energyEV: Double,
         threshold: Double = 0.8, edgeBlend: Double = 16,
         paddingRows: Int = 32, paddingColumns: Int = 32,
-        detectorMask: [Bool]? = nil, retention: ParallaxStackRetention = .windowed
+        detectorMask: [Bool]? = nil, retention: ParallaxStackRetention = .windowed,
+        memoryLimit: Int = Int(clamping: ProcessInfo.processInfo.physicalMemory)
     ) throws -> ParallaxPreprocessingResult {
         guard values.count == shape.elementCount, shape.scanRows >= 2, shape.scanColumns >= 2,
               threshold.isFinite, threshold > 0, threshold <= 1, edgeBlend.isFinite, edgeBlend > 0,
@@ -100,8 +103,11 @@ public enum ParallaxPreprocessing: Sendable {
         let mask = detectorMask ?? mean.map { $0 >= cutoff }
         let selected = mask.indices.filter { mask[$0] }
         guard !selected.isEmpty else { throw ParallaxError.degenerateData }
-        let (_, so) = planeCount.multipliedReportingOverflow(by: selected.count)
-        guard !so else { throw ParallaxError.invalidInput }
+        let (stackCount, so) = planeCount.multipliedReportingOverflow(by: selected.count)
+        let (stackBytes, bo) = stackCount.multipliedReportingOverflow(
+            by: MemoryLayout<Double>.stride * (retention == .unwindowed ? 2 : 1))
+        guard !so, !bo else { throw ParallaxError.invalidInput }
+        guard stackBytes <= memoryLimit else { throw ParallaxError.stackTooLarge(bytes: stackBytes, limit: memoryLimit) }
         let indices = selected.map { [$0 / shape.detectorColumns, $0 % shape.detectorColumns] }
         let centerR = indices.reduce(0.0) { $0 + Double($1[0]) } / Double(indices.count)
         let centerC = indices.reduce(0.0) { $0 + Double($1[1]) } / Double(indices.count)

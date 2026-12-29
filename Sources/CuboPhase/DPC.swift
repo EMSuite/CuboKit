@@ -23,9 +23,18 @@ public struct DPCReconstruction: Sendable, Equatable {
 
 public enum DPC {
     /// py4DSTEM's `reconstruct` from the corrected centre-of-mass field (`RotationSolution.corrected`).
+    ///
+    /// `isCancelled` is asked before every iteration and throws `CancellationError` when it answers true; `progress` receives
+    /// `(iterationsRun, maxIterations)` after each one, a backtracked one included (a run that stops at `stoppingCriterion`
+    /// ends below `maxIterations`). A padded grid whose maps need more than `memoryLimit`
+    /// bytes (72 a point; half the physical memory by default) throws `MemoryCapExceeded`; with the work space of the
+    /// Fourier transform it is up to 104.
     public static func reconstruct(_ field: ScanVectorField, scanSampling: (row: Double, column: Double) = (1, 1),
                                    paddingFactor: Double = 2, maxIterations: Int = 64, stepSize: Double = 0.5,
-                                   stoppingCriterion: Double = 1e-6, backtrack: Bool = true) throws -> DPCReconstruction {
+                                   stoppingCriterion: Double = 1e-6, backtrack: Bool = true,
+                                   memoryLimit: Int = MemoryCapExceeded.defaultCap(),
+                                   isCancelled: (() -> Bool)? = nil,
+                                   progress: ((_ completed: Int, _ total: Int) -> Void)? = nil) throws -> DPCReconstruction {
         let R = field.scanRows, C = field.scanColumns
         guard scanSampling.row > 0, scanSampling.column > 0, scanSampling.row.isFinite, scanSampling.column.isFinite else {
             throw CuboPhaseError.invalidParameter("scan sampling must be positive and finite")
@@ -39,8 +48,13 @@ public enum DPC {
         let denominator = NumPySum.mean(zip(field.row, field.column).map { $0 * $0 + $1 * $1 })
         guard denominator > 0 else { throw CuboPhaseError.zeroField }
         // The padded grid: np.round(shape · padding).astype(int), half to even.
-        let Rp = Int((Double(R) * paddingFactor).rounded(.toNearestOrEven))
-        let Cp = Int((Double(C) * paddingFactor).rounded(.toNearestOrEven))
+        guard let Rp = checkedInt((Double(R) * paddingFactor).rounded(.toNearestOrEven)),
+              let Cp = checkedInt((Double(C) * paddingFactor).rounded(.toNearestOrEven)) else {
+            throw CuboPhaseError.invalidParameter("a padding factor of \(paddingFactor) is too large")
+        }
+        // Nine Double maps of the padded grid live at once (φ, the two operators, the two gradients with their imaginary parts, the update).
+        _ = try checkedMapCount("The DPC grid", rows: Rp, columns: Cp, elementBytes: 9 * MemoryLayout<Double>.stride,
+                                cap: memoryLimit)
         let kx = fftfreq(Rp, scanSampling.row), ky = fftfreq(Cp, scanSampling.column)
         // k_den = 1 / (kx² + ky²), 0 at the origin (1/∞); kx_op = −0.25 i kx k_den, so FFT·op = (−b·g, a·g), g = −0.25 kx k_den.
         var gx = [Double](repeating: 0, count: Rp * Cp), gy = gx
@@ -56,8 +70,10 @@ public enum DPC {
         var step = stepSize, error = Double.infinity
         var errors = [Double](), accepted = [Bool]()
         var maskValues = [Double](repeating: 0, count: R * C)
-        for _ in 0..<maxIterations {
+        for iteration in 0..<maxIterations {
             if step < stoppingCriterion { break }
+            if isCancelled?() == true { throw CancellationError() }
+            defer { progress?(iteration + 1, maxIterations) }
             // _forward: obj_dx = (roll(φ, 1, 0) − roll(φ, −1, 0)) / (2 dx), plus the field on the scan region, 0 elsewhere.
             var dx = [Double](repeating: 0, count: Rp * Cp), dy = dx
             for r in 0..<R { for c in 0..<C {

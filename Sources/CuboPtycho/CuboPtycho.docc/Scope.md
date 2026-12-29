@@ -8,12 +8,12 @@ All public inputs and outputs are Sendable values. See ``PtychographyProbe`` and
 Supported probe aberrations are defocus (C10 = −defocus), polar two-fold astigmatism
 and C30, plus any number of ``PtychographyAberrationTerm`` (`higherOrder`): py4DSTEM's C21 to C56 (as Cartesian
 cosine and sine terms, or through `PtychographyAberrationTerm/polar(radialOrder:angularOrder:magnitude:azimuth:)` from C and phi) and,
-beyond py4DSTEM's set, the mac4DSTEM app's arbitrary (radial, angular) terms. Coherence envelopes are not implemented.
+beyond py4DSTEM's set, the 4DSTEM Studio app's arbitrary (radial, angular) terms. Coherence envelopes are not implemented.
 
 Reconstruction uses periodic object patches, ties-to-even rounding, Fourier shifts
 of the probe for fractional positions, the reference's normalized gradient updates,
 and an object amplitude cap of one (or unit amplitude for pure-phase objects). The cap is py4DSTEM's and on by default;
-`constrainObjectAmplitude: false` is the mac4DSTEM app's option to leave the amplitude free (a deviation from py4DSTEM, which has no switch; `purePhaseObject` still wins).
+`constrainObjectAmplitude: false` is the 4DSTEM Studio app's option to leave the amplitude free (a deviation from py4DSTEM, which has no switch; `purePhaseObject` still wins).
 Probe updating can be disabled. Positions stay fixed unless `positionCorrection` is given (single-slice only, py4DSTEM's `fix_positions=False`). Two probe constraints are options,
 off by default: centre-of-mass centering (`fixProbeCenterOfMass`) and the real-space
 top-hat amplitude constraint (`constrainProbeAmplitude` with relative radius and width),
@@ -35,6 +35,7 @@ This fixture uses a nonuniform initial object. Agreement is not microscope valid
 `MixedstatePtychography` (several incoherent probe states, orthogonalisation, NumPy-compatible seeded
 starting states) and `MultislicePtychography` (a stack of slices with Fresnel propagators) follow the same
 conventions and tolerance. `PtychographyPreparation` builds the amplitudes, scan positions, object canvas and
-starting probe from a `CubeSource`, with py4DSTEM's conventions by default and the app's as named options.
+starting probe from a `CubeSource`, with py4DSTEM's conventions by default and the app's as named options. Only the Float32
+single-slice engine takes amplitudes that do not fit in memory (``PtychographyAmplitudeStream``).
 The Fourier-amplitude and aberration-fitting constraints, position refinement of the mixed-state and multislice engines, the projection schemes,
 batching and acceleration remain future work (`docs/ptycho.md`). Parallax is outside this API.

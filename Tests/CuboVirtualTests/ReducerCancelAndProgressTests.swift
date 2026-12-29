@@ -31,7 +31,7 @@ private final class Log: @unchecked Sendable {
 
     private func originMap() throws -> OriginMap {
         let n = Self.rows * 4
-        let img = { (v: [Double]) in ScanImage(scanRows: Self.rows, scanColumns: 4, values: v, path: .cpu) }
+        let img = { (v: [Double]) in try ScanImage(scanRows: Self.rows, scanColumns: 4, values: v, path: .cpu) }
         return try OriginMap(row: img([Double](repeating: 3.5, count: n)), column: img([Double](repeating: 3.5, count: n)))
     }
 
@@ -59,6 +59,22 @@ private final class Log: @unchecked Sendable {
                                                          progress: p, isCancelled: k) }))
             out.append(("shifted mean", { p, k in
                 _ = try await VirtualDiffraction.pattern(of: c, statistic: .mean, scan: .mask(mask), shift: .rounded(map), tiling: .rows(2), progress: p, isCancelled: k) }))
+            // CuboKit#93: the entries that had neither closure, or only reported 1 at the end.
+            out.append(("plain median", { p, k in _ = try await VirtualDiffraction.median(of: c, tiling: .rows(2), progress: p, isCancelled: k) }))
+            out.append(("shifted meanAndMax", { p, k in
+                _ = try await VirtualDiffraction.meanAndMax(of: c, shift: .rounded(map), tiling: .rows(2), progress: p, isCancelled: k) }))
+            out.append(("shifted image", { p, k in
+                _ = try await VirtualImaging.image(of: c, geometry: circle, centeredOn: (4, 4), shift: .bilinear(map), tiling: .rows(2), progress: p, isCancelled: k) }))
+            out.append(("centred image", { p, k in
+                _ = try await VirtualImaging.image(of: c, geometry: circle, centeredOn: (4, 4), tiling: .rows(2), progress: p, isCancelled: k) }))
+            out.append(("origins", { p, k in _ = try await OriginMeasurement.measure(of: c, radius: 2, tiling: .rows(2), progress: p, isCancelled: k) }))
+            out.append(("origins without a radius", { p, k in _ = try await OriginMeasurement.measure(of: c, tiling: .rows(2), progress: p, isCancelled: k) }))
+            out.append(("masked origins", { p, k in
+                _ = try await OriginMeasurement.measure(of: c, radius: 2, scanMask: mask, tiling: .rows(2), progress: p, isCancelled: k) }))
+            out.append(("py4DSTEM estimator", { p, k in
+                _ = try await OriginMeasurement.measure(of: c, radius: 2, estimator: .py4DSTEM, tiling: .rows(2), progress: p, isCancelled: k) }))
+            out.append(("Friedel origins", { p, k in _ = try await FriedelOrigin.measure(of: c, tiling: .rows(2), progress: p, isCancelled: k) }))
+            out.append(("vacuum probe", { p, k in _ = try await VacuumProbe.measure(of: c, tiling: .rows(2), progress: p, isCancelled: k) }))
         }
         return out
     }
@@ -100,6 +116,13 @@ private final class Log: @unchecked Sendable {
             do { try await run({ none.report($0) }, { true }) } catch is CancellationError { immediately = true }
             #expect(immediately && none.seen.isEmpty, "\(name) \(path): cancelled before the start")
         }
+    }
+
+    @MainActor @Test func passesLeaveTheMainThread() async throws {
+        let c = try cube()
+        let onMain = Log()
+        for (_, run) in try reducers(c, path: .cpu) { try await run({ _ in if Thread.isMainThread { _ = onMain.ask() } }, { false }) }
+        #expect(onMain.questions == 0)
     }
 
     @Test func theDefaultsChangeNothing() async throws {

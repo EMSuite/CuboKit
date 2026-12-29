@@ -1,7 +1,7 @@
 //
 //  CubeEditingParallel.swift
-//  The multi-core kernels of ``CubeEditing/binScan(of:by:calibration:)`` and
-//  ``CubeEditing/medianFilterMaskedPixels(of:mask:kernelWidth:calibration:)``: results bit for bit those of the scalar loops
+//  The multi-core kernels of ``CubeEditing/binScan(of:by:calibration:memoryLimit:isCancelled:progress:)`` and
+//  ``CubeEditing/medianFilterMaskedPixels(of:mask:kernelWidth:calibration:memoryLimit:isCancelled:progress:)``: results bit for bit those of the scalar loops
 //  they replaced (the same additions in the same order; the same comparisons), only vectorised and split across cores.
 //
 

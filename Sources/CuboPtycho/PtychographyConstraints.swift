@@ -90,3 +90,8 @@ func positionsAreUsable(_ positions: [PtychographyPosition]) -> Bool {
 func probeConstraintParametersAreValid(radius: Double, width: Double) -> Bool {
     radius.isFinite && (0...0.5).contains(radius) && width.isFinite && width > 0 && width <= 0.5
 }
+
+/// Throws `CancellationError` when the caller's `isCancelled` answers true.
+func checkCancelled(_ isCancelled: (() -> Bool)?) throws {
+    if isCancelled?() == true { throw CancellationError() }
+}

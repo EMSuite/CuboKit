@@ -22,7 +22,8 @@ public enum BraggMasking {
         guard detectorRows > 0, detectorColumns > 0, radius.isFinite else {
             throw CuboBraggError.invalidOption("a mask needs a positive detector and a finite radius")
         }
-        var mask = [Bool](repeating: true, count: detectorRows * detectorColumns)
+        let count = try checkedMapCount("A Bragg mask", rows: detectorRows, columns: detectorColumns, elementBytes: 1)
+        var mask = [Bool](repeating: true, count: count)
         for peak in vectors[scanRow, scanColumn] {
             for r in 0..<detectorRows { for c in 0..<detectorColumns {
                 if !(hypot(Double(r) - peak.row, Double(c) - peak.column) > radius) {
@@ -78,9 +79,16 @@ public enum BraggMasking {
     /// `make_bragg_mask(Qshape, g1, g2, radius, origin, max_q, return_sum=True, include_origin, rotation_deg)`: how many of the
     /// disks of radius `radius` around the lattice points `origin + h g1 + k g2` (every point shorter than `maximumDistance`
     /// from the origin, g1 and g2 rotated by `rotationDegrees`) cover each pixel; row-major. Vectors are (row, column).
+    ///
+    /// `progress` receives the fraction of the lattice rows done, ending at 1; `isCancelled` is asked before each lattice point and
+    /// throws `CancellationError`. Throws `CuboError.invalidShape` for an empty detector and `MemoryCapExceeded` for one that would
+    /// not fit in memory.
     public static func latticeMask(detectorRows: Int, detectorColumns: Int, g1: (row: Double, column: Double),
                                    g2: (row: Double, column: Double), radius: Double, origin: (row: Double, column: Double),
-                                   maximumDistance: Double, includeOrigin: Bool = true, rotationDegrees: Double = 0) throws -> [Int] {
+                                   maximumDistance: Double, includeOrigin: Bool = true, rotationDegrees: Double = 0,
+                                   progress: ((Double) -> Void)? = nil, isCancelled: (() -> Bool)? = nil) throws -> [Int] {
+        let count = try checkedMapCount("A lattice mask", rows: detectorRows, columns: detectorColumns,
+                                        elementBytes: MemoryLayout<Int>.stride)
         guard maximumDistance.isFinite, maximumDistance > 0, radius.isFinite, radius >= 0 else {
             throw CuboBraggError.invalidOption("a lattice mask needs a positive maximum distance and a non-negative radius")
         }
@@ -96,8 +104,10 @@ public enum BraggMasking {
         let hf = maximumDistance / l1, kf = maximumDistance / l2
         guard hf < 1e4, kf < 1e4 else { throw CuboBraggError.invalidOption("the lattice vectors are too short for the maximum distance (more than 1e4 points per axis)") }
         let h = Int(hf) + 1, k = Int(kf) + 1
-        var total = [Int](repeating: 0, count: detectorRows * detectorColumns)
+        var total = [Int](repeating: 0, count: count)
         for hh in -h...h { for kk in -k...k {
+            if kk == -k, hh > -h { progress?(Double(hh + h) / Double(2 * h + 1)) }
+            if isCancelled?() == true { throw CancellationError() }
             if hh == 0, kk == 0, !includeOrigin { continue }
             let v = (row: Double(hh) * a.row + Double(kk) * b.row, column: Double(hh) * a.column + Double(kk) * b.column)
             guard (v.row * v.row + v.column * v.column).squareRoot() < maximumDistance else { continue }
@@ -105,6 +115,7 @@ public enum BraggMasking {
                                              detectorRows: detectorRows, detectorColumns: detectorColumns)
             for i in disk.indices where disk[i] != 0 { total[i] += 1 }
         } }
+        progress?(1)
         return total
     }
 }

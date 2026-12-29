@@ -13,7 +13,7 @@ private func pin() throws -> Pin {
 }
 private func vectors(_ p: Pin) -> BraggVectors {
     let s = p.shape
-    return BraggVectors(scanRows: s[0], scanColumns: s[1], peaks: (0..<(s[0] * s[1])).map { k in
+    return try! BraggVectors(scanRows: s[0], scanColumns: s[1], peaks: (0..<(s[0] * s[1])).map { k in
         (p.peaks["\(k / s[1]),\(k % s[1])"] ?? []).map { BraggPeak(row: $0[0], column: $0[1], intensity: 1) } })
 }
 
@@ -72,7 +72,7 @@ private func vectors(_ p: Pin) -> BraggVectors {
         #expect(throws: CuboBraggError.self) {
             _ = try BraggMasking.latticeMask(detectorRows: 4, detectorColumns: 4, g1: (1e-300, 0), g2: (0, 1), radius: 1, origin: (0, 0), maximumDistance: 4)
         }
-        let v = BraggVectors(scanRows: 1, scanColumns: 1, peaks: [[BraggPeak(row: .nan, column: 1, intensity: 1)]])
+        let v = try BraggVectors(scanRows: 1, scanColumns: 1, peaks: [[BraggPeak(row: .nan, column: 1, intensity: 1)]])
         let m = try BraggMasking.mask(vectors: v, scanRow: 0, scanColumn: 0, detectorRows: 3, detectorColumns: 3, radius: 1)
         #expect(m.allSatisfy { !$0 })
     }

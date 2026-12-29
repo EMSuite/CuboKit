@@ -20,8 +20,8 @@ stack once for many planes. The long calls take optional `isCancelled` and `prog
 ## End to end
 
 Run the whole bright-field pipeline with
-``ParallaxReconstruction/process(_:shape:reciprocalSampling:scanSampling:energyEV:options:isCancelled:progress:)``: it prepares the stack,
-aligns it with ``ParallaxReconstruction/reconstruct(_:options:isCancelled:progress:)`` (py4DSTEM's `Parallax.reconstruct`: the alignment-bin
+``ParallaxReconstruction/process(_:shape:reciprocalSampling:scanSampling:energyEV:options:memoryLimit:isCancelled:progress:)``: it prepares the stack,
+aligns it with ``ParallaxReconstruction/reconstruct(_:options:memoryLimit:isCancelled:progress:)`` (py4DSTEM's `Parallax.reconstruct`: the alignment-bin
 schedule, running-average reference, Bernstein-basis shift regularisation, median centring and the error per bin) and,
 if ``ParallaxProcessingOptions/subpixel`` is set, upsamples with the kernel density estimate and optional position
 correction. The result carries every product; aberration fitting, correction and depth sectioning take its aligned

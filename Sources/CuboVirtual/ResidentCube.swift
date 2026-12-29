@@ -10,7 +10,7 @@ import CuboCore
 import Foundation
 import Metal
 
-/// Thrown by ``ResidentCube/init(loading:tiling:)`` for a cube that cannot be held resident (but a machine without a Metal device
+/// Thrown by ``ResidentCube/init(loading:tiling:memoryLimit:)`` for a cube that cannot be held resident (but a machine without a Metal device
 /// throws `CuboVirtualError.noMetalDevice`, as before).
 public enum ResidentCubeError: Error, Equatable, Sendable, LocalizedError {
     case unavailable(ResidentCube.UnavailableReason)
@@ -47,19 +47,21 @@ public actor ResidentCube: StoredCubeSource {
     public nonisolated var elementType: ElementType { storage.elementType }
 
     /// Loads every pattern of `source`, tile by tile, into one buffer. Throws `CuboVirtualError.noMetalDevice` without a
-    /// device and ``ResidentCubeError/unavailable(_:)`` when the cube is larger than the memory cap
-    /// (``memoryCapFraction`` of the physical memory) or than the device's largest buffer (`maxBufferLength`); ask
+    /// device and ``ResidentCubeError/unavailable(_:)`` when the cube is larger than `memoryLimit` bytes
+    /// (by default ``memoryCapFraction`` of the physical memory) or than the device's largest buffer (`maxBufferLength`); ask
     /// ``availability(of:)`` first to get the reason as a value and its words as ``UnavailableReason/message``.
     ///
     /// Order of the checks: ``availability(of:)`` reports the memory cap before the Metal device, whereas this initialiser asks for
     /// the device first. A Mac without Metal therefore always gets `noMetalDevice` here, even for a cube above the cap, where
     /// `availability` would answer `exceedsMemoryCap`.
-    public init(loading source: some CubeSource, tiling: ScanTiling = .automatic) async throws {
+    public init(loading source: some CubeSource, tiling: ScanTiling = .automatic,
+                memoryLimit: Int = ResidentCube.defaultMemoryLimit) async throws {
+        try await VirtualDiffraction.prepareMetal()   // off the caller's thread
         let metal = try MetalReducers.context()
         let shape = source.shape
         let stored = source as? any StoredCubeSource
         let type = stored?.elementType.heldType ?? .float32
-        if case .unavailable(let reason) = Self.availability(of: shape, elementType: type) {
+        if case .unavailable(let reason) = Self.availability(of: shape, elementType: type, memoryLimit: memoryLimit) {
             throw ResidentCubeError.unavailable(reason)
         }
         let bytes = shape.elementCount * type.byteSize
@@ -91,11 +93,18 @@ public actor ResidentCube: StoredCubeSource {
     /// silicon, and the rest is the app's, the system's and the other cubes').
     public static let memoryCapFraction = 0.5
 
+    /// The default memory cap [bytes]: ``memoryCapFraction`` of the physical memory. An app on an iPad gets less than the
+    /// machine has and passes its own limit.
+    public static var defaultMemoryLimit: Int { memoryCap(physicalMemory: ProcessInfo.processInfo.physicalMemory) }
+
+    private static func memoryCap(physicalMemory: UInt64) -> Int { Int(Double(Int(clamping: physicalMemory)) * memoryCapFraction) }
+
     /// Why a cube cannot be held resident here.
     public enum UnavailableReason: Equatable, Sendable {
-        /// This machine has no Metal device.
+        /// There is no Metal device here.
         case noMetalDevice
-        /// The cube (`bytes`, in the type it is held in) is larger than the memory cap (`cap` bytes, ``memoryCapFraction`` of `physicalMemory`).
+        /// The cube (`bytes`, in the type it is held in) is larger than the memory cap (`cap` bytes: the caller's limit, or
+        /// ``memoryCapFraction`` of `physicalMemory`).
         case exceedsMemoryCap(bytes: Int, cap: Int, physicalMemory: Int)
         /// The cube is larger than the device's largest single buffer.
         case exceedsMetalBufferLimit(bytes: Int, limit: Int)
@@ -104,11 +113,14 @@ public actor ResidentCube: StoredCubeSource {
         public var message: String {
             func gb(_ n: Int) -> String { String(format: "%.1f GB", Double(n) / 1e9) }
             switch self {
-            case .noMetalDevice: return "This Mac has no Metal device, so the cube cannot be held resident."
+            case .noMetalDevice: return "There is no Metal device here, so the cube cannot be held resident."
             case .exceedsMemoryCap(let bytes, let cap, let physical):
-                return "The cube is \(gb(bytes)) in memory; a resident cube may use at most half of this Mac's memory (\(gb(cap)) of \(gb(physical)))."
+                guard cap == ResidentCube.memoryCap(physicalMemory: UInt64(max(physical, 0))) else {
+                    return "The cube is \(gb(bytes)) in memory; a resident cube may use at most \(gb(cap)) here."
+                }
+                return "The cube is \(gb(bytes)) in memory; a resident cube may use at most half of this device's memory (\(gb(cap)) of \(gb(physical)))."
             case .exceedsMetalBufferLimit(let bytes, let limit):
-                return "The cube is \(gb(bytes)); the largest single Metal buffer on this Mac is \(gb(limit))."
+                return "The cube is \(gb(bytes)); the largest single Metal buffer here is \(gb(limit))."
             }
         }
     }
@@ -123,20 +135,31 @@ public actor ResidentCube: StoredCubeSource {
     /// (``memoryCapFraction`` of `physicalMemory`, this machine's by default) and then the Metal device and its largest buffer.
     public static func availability(of shape: CubeShape, elementType: ElementType = .float32,
                                     physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Availability {
+        availability(of: shape, elementType: elementType, cap: memoryCap(physicalMemory: physicalMemory), physicalMemory: physicalMemory)
+    }
+
+    /// The same with the caller's own cap: whether the cube takes at most `memoryLimit` bytes and one Metal buffer can hold it.
+    public static func availability(of shape: CubeShape, elementType: ElementType = .float32, memoryLimit: Int) -> Availability {
+        availability(of: shape, elementType: elementType, cap: memoryLimit, physicalMemory: ProcessInfo.processInfo.physicalMemory)
+    }
+
+    private static func availability(of shape: CubeShape, elementType: ElementType, cap: Int, physicalMemory: UInt64) -> Availability {
         let bytes = shape.elementCount * elementType.heldType.byteSize   // `CubeShape` guarantees elementCount * 8 fits an Int
-        let physical = Int(clamping: physicalMemory)
-        let cap = Int(Double(physical) * memoryCapFraction)
-        guard bytes <= cap else { return .unavailable(.exceedsMemoryCap(bytes: bytes, cap: cap, physicalMemory: physical)) }
-        guard case .success(let metal) = MetalContext.shared else { return .unavailable(.noMetalDevice) }
-        guard bytes <= metal.device.maxBufferLength else {
-            return .unavailable(.exceedsMetalBufferLimit(bytes: bytes, limit: metal.device.maxBufferLength))
+        guard bytes <= cap else {
+            return .unavailable(.exceedsMemoryCap(bytes: bytes, cap: cap, physicalMemory: Int(clamping: physicalMemory)))
+        }
+        guard let device = MetalContext.systemDevice else { return .unavailable(.noMetalDevice) }
+        guard bytes <= device.maxBufferLength else {
+            return .unavailable(.exceedsMetalBufferLimit(bytes: bytes, limit: device.maxBufferLength))
         }
         return .available
     }
 
-    /// Whether ``availability(of:)`` is `.available` (`false` without a Metal device, above the memory cap or the buffer limit).
-    public static func fits(_ shape: CubeShape, elementType: ElementType = .float32) -> Bool {
-        availability(of: shape, elementType: elementType) == .available
+    /// Whether ``availability(of:elementType:memoryLimit:)`` is `.available` (`false` without a Metal device, above the memory
+    /// limit or the buffer limit).
+    public static func fits(_ shape: CubeShape, elementType: ElementType = .float32,
+                            memoryLimit: Int = ResidentCube.defaultMemoryLimit) -> Bool {
+        availability(of: shape, elementType: elementType, memoryLimit: memoryLimit) == .available
     }
 
     /// Bytes held on the GPU side: `elementCount · elementType.byteSize`.

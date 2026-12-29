@@ -204,7 +204,7 @@ CuboKit has no stateful `Calibration` object yet; its measurements return plain 
 | `DPC.preprocess(padding_factor)` | `DPC.reconstruct(paddingFactor:)` | present | useful | none upstream (`test/` holds no phase test); np.allclose defaults |
 | the rotation search curves (`plot_rotation` data) | `RotationSolution.curve`, `curveTransposed` | present (the plot itself n/a) | useful | none upstream (`test/` holds no phase test); np.allclose defaults |
 | `DPC.preprocess(vectorized_com_calculation, plot_*, device, clear_fft_cache)` | — | not planned (Python memory strategy, plotting, CuPy) | not planned: Python memory strategy, plotting, CuPy | — |
-| `DPC.reconstruct(max_iter, step_size, stopping_criterion, backtrack)` | `DPC.reconstruct(maxIterations:stepSize:stoppingCriterion:backtrack:)` | present (CPU, Double) | useful | none upstream (`test/` holds no phase test); np.allclose defaults |
+| `DPC.reconstruct(max_iter, step_size, stopping_criterion, backtrack)` | `DPC.reconstruct(maxIterations:stepSize:stoppingCriterion:backtrack:isCancelled:progress:)` | present (CPU, Double) | useful | none upstream (`test/` holds no phase test); np.allclose defaults |
 | `DPC.reconstruct(gaussian_filter_sigma, gaussian_filter)` | — | missing (planned: DPC filters, later) | useful | none upstream (`test/` holds no phase test); np.allclose defaults |
 | `DPC.reconstruct(q_lowpass, q_highpass, butterworth_order, butterworth_filter)` | — | missing (planned: DPC filters, later) | useful | none upstream (`test/` holds no phase test); np.allclose defaults |
 | `DPC.reconstruct(store_iterations=True)` | `DPCReconstruction.errors`, `accepted` | partial: the error history is kept; the per-iteration objects are not | useful | none upstream (`test/` holds no phase test); np.allclose defaults |
@@ -409,7 +409,7 @@ Supported input and numerical details: `docs/hot-pixels.md`.
 | `SingleslicePtychography.reconstruct` gradient descent | `SingleslicePtychography.reconstruct` | partial: preprocessed amplitudes, complex object, fixed positions, full batches, probe updates, threshold/pure-phase object constraints, probe centre-of-mass (`fixProbeCenterOfMass`, default off), probe amplitude top-hat, fixed aperture (`fixProbeAperture`) and real-space support (`probeSupportMask`), py4DSTEM's error normalisation (`errorNormalization`), position correction (`positionCorrection`: `positions_step_size`, `max_position_update_distance`, `max_position_total_distance`, `fix_positions_com`); Fourier-amplitude, aberration-fitting, object filters, batching and the projection schemes absent |
 | `MixedstatePtychography.reconstruct` (gradient descent) | `MixedstatePtychography.reconstruct`, `.orthogonalize`, `.initialProbes` | partial: as single-slice, with `orthogonalizeProbes`; `fix_probe_com` shifts every state by state 0's centre of mass; aperture constrains state 0, amplitude and support every state; the NumPy `RandomState` initial states are reproduced for a given seed; per-state eigenvector phase is a convention (tests align it) |
 | `MultislicePtychography.reconstruct` (gradient descent), `_precompute_propagator_arrays` | `MultislicePtychography.reconstruct`, `.propagators` | partial: slice stack, `slice_thicknesses` per interval, `identical_slices`, probe constraints as single-slice; `kz_regularization_filter`, `theta_x/theta_y`, TV and `middle_focus` absent; the caller gives one thickness per interval (py4DSTEM broadcasts a scalar) |
-| `_normalize_diffraction_intensities` | `PtychographyPreparation.amplitudes` | partial: per-position origins, order-1 (bilinear) and order-3 (spline, grid-wrap) shifts, square root of the clipped values, the mean intensity; `crop_patterns`, `positions_mask`, `region_of_interest_shape` resampling absent |
+| `_normalize_diffraction_intensities` | `PtychographyPreparation.amplitudes`, `.amplitudeStream` (Float32) | partial: per-position origins, order-1 (bilinear) and order-3 (spline, grid-wrap) shifts, square root of the clipped values, the mean intensity; `crop_patterns`, `positions_mask`, `region_of_interest_shape` resampling absent |
 | `_calculate_scan_positions_in_pixels` (raster) | `PtychographyPreparation.scanPositions` | done: rotation (Float32 matrix as py4DSTEM), transpose, padding; `initial_scan_positions` and `positions_offset_ang` absent |
 | `_initialize_object`, `center_positions_in_fov` | `objectShape`, `centerPositions` | done (`object_fov_ang` absent) |
 | `_initialize_probe` (no vacuum probe) | `PtychographyPreparation.initialProbe` | done for the aperture probe with defocus, C12, C30; vacuum probes absent |
@@ -499,13 +499,30 @@ parked for later. Speed against py4DSTEM is in `docs/benchmarks.md`.
   6.4 ms staged against 2.4 ms on the CPU, mask mean 9.7 against 1.6). The virtual image and the centre of mass are faster on
   Metal for a `MemoryCube`, the centre of mass at 128 x 128 detectors is not (one thread per pattern). Choosing the path is
   the app's.
+- **Ptychography uses every core and keeps its numbers.** An iteration transforms the positions in batches (at most four per core)
+  and adds them up in scan order, so the result is bit-identical for every batch size and number of cores, in all three engines. The
+  buffers of a batch take at most 256 MB, unless a single position needs more; large detectors, and many slices or states, in Double
+  therefore use fewer cores (1024 x 1024 three, with position correction 512 x 512 five to seven; four slices at 512 x 512 six, at
+  1024 x 1024 one).
+- **Ptychography on a scan that does not fit in memory.** `PtychographyPreparation.amplitudeStream` holds the amplitudes as Float32 (half
+  of the Double stack) up to a byte limit; past it `reconstructSingle` makes them again from the cube in every iteration, a tile at a
+  time, and gives the same bits. 160 x 160 positions of 128 x 128 (Linux, bilinear, one iteration): 0.19 GB at the peak streamed, 1.7 GB
+  held, 5.0 GB from the Double array. Each iteration then also reads the file and shifts every pattern,
+  on fewer cores at large detectors (1024 x 1024 three). The Double, multislice and
+  mixed-state engines and position correction still need the whole stack.
 - **Double FFT on lengths vDSP does not take** (Bluestein: padded parallax sizes, ptychography detectors such as 165) is bound
   by vDSP's Double FFT; a vectorised Bluestein on vDSP's DFT measured 1.1x and was not kept. Float32 callers use
   `ParallaxFourierShifter.shiftedSingle` and single-slice ptychography `.single`, which take every size. The hot-pixel mean
   stays Float32 on purpose (`HotPixelFilter`).
+- **Sizes and numbers that cannot be used are refused.** A map that does not match its extents, a product of extents past `Int`, a
+  map or stack larger than half of the physical memory (a cube edit or a parallax stack: larger than all of it; the calls whose
+  result grows with the scan take the caller's `memoryLimit` instead, for an iPad), or a coordinate past what `Int`
+  holds throws a typed error where the kit used to stop the program.
+- **Iterated-window origin:** a window whose Float32 sums overflow gives `NaN` for that position, on both paths; it used to stop
+  the program or read as an origin of 0. Not reachable with detector counts. `minimumMargin` must be below 10⁶ pixels.
 - **`Calibration` follows py4DSTEM:** binning, thinning, padding and resampling change the pixel sizes but not the origin (in
   detector pixels), so an origin measured before `bin_Q(2)` is wrong afterwards. A caller that stores the origin rescales it.
-- **`ResidentCube`** holds the stored element type of a `StoredCubeSource` (types of at most four bytes; a non-Float32 cube is converted per tile into one staging buffer for Metal, bit-identical to the Float32 path) and is capped at half of the physical memory and needs the cube in one Metal buffer
+- **`ResidentCube`** holds the stored element type of a `StoredCubeSource` (types of at most four bytes; a non-Float32 cube is converted per tile into one staging buffer for Metal, bit-identical to the Float32 path) and is capped at `memoryLimit` (default half of the physical memory) and needs the cube in one Metal buffer
   (`ResidentCube.availability(of:)` says which limit and how far over). No chunked variant (decided 2026-10-22): the app falls
   back to the tiled path.
 - **Metal sums are Float32 within a tile:** a per-tile sum or product past about 3.4e38, or a selection weight below the

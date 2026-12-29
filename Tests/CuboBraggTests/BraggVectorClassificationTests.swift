@@ -49,7 +49,7 @@ private let pins: Pins = {
 }()
 
 private func vectors(_ peaks: [[[Double]]], _ scan: [Int]) -> BraggVectors {
-    BraggVectors(scanRows: scan[0], scanColumns: scan[1], peaks: peaks.map { $0.map { BraggPeak(row: $0[0], column: $0[1], intensity: $0[2]) } })
+    try! BraggVectors(scanRows: scan[0], scanColumns: scan[1], peaks: peaks.map { $0.map { BraggPeak(row: $0[0], column: $0[1], intensity: $0[2]) } })
 }
 
 @discardableResult

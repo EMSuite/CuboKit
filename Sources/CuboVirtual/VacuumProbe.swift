@@ -27,9 +27,21 @@ public struct VacuumProbe: Sendable, Equatable {
     /// py4DSTEM's get_vacuum_probe: the selected positions (`scanMask`, row-major, default all) in scan order; each after
     /// the first multiplied by `detectorMask` (default 1), rolled onto the running probe by the argmax of their
     /// cross-correlation when `align`, and folded in as probe · (n − 1)/n + pattern/n.
+    ///
+    /// `progress` receives the fraction of scan rows done after each tile, ending at 1; `isCancelled` is asked before each
+    /// pattern and throws `CancellationError` (as does a cancelled task).
     public static func measure(of source: some CubeSource, scanMask: [Bool]? = nil, align: Bool = true,
                                zeroVacuum: Bool = true, detectorMask: [Double]? = nil,
-                               tiling: ScanTiling = .automatic) async throws -> VacuumProbe {
+                               tiling: ScanTiling = .automatic, progress: (@Sendable (Double) -> Void)? = nil,
+                               isCancelled: (@Sendable () -> Bool)? = nil) async throws -> VacuumProbe {
+        try await withInterruption(isCancelled) {
+            try await measured(source, scanMask, align, zeroVacuum, detectorMask, tiling, progress)
+        }
+    }
+
+    private static func measured(_ source: some CubeSource, _ scanMask: [Bool]?, _ align: Bool, _ zeroVacuum: Bool,
+                                 _ detectorMask: [Double]?, _ tiling: ScanTiling,
+                                 _ progress: (@Sendable (Double) -> Void)?) async throws -> VacuumProbe {
         let shape = source.shape
         let qy = shape.detectorRows, qx = shape.detectorColumns, n = shape.detectorCount
         if let scanMask, scanMask.count != shape.scanCount {
@@ -46,6 +58,7 @@ public struct VacuumProbe: Sendable, Equatable {
             let tile = try await source.readScanTile(rows: range)
             let first = range.lowerBound * shape.scanColumns
             for k in 0..<tile.positionCount where scanMask?[first + k] ?? true {
+                try checkInterrupted()
                 guard let current = probe else {
                     probe = (0..<n).map { Double(tile.values[k * n + $0]) }   // p₀, not masked
                     count = 1
@@ -53,16 +66,17 @@ public struct VacuumProbe: Sendable, Equatable {
                 }
                 var d = (0..<n).map { Double(tile.values[k * n + $0]) * (detectorMask?[$0] ?? 1) }
                 if align {
-                    let s = alignmentShift(current, d, qy, qx, fft)
+                    let s = alignmentShift(current, d, qx, fft)
                     d = VirtualImaging.roll(d, qy, qx, s.row, s.column)
                 }
                 let w = Double(count)
                 probe = (0..<n).map { i in current[i] * Double(count - 1) / w + d[i] / w }
                 count += 1
             }
+            progress?(Double(range.upperBound) / Double(shape.scanRows))
         }
         guard let averaged = probe else { throw CuboVirtualError.invalidInput("the selection holds no scan position") }
-        let image = DetectorImage(detectorRows: qy, detectorColumns: qx, values: averaged, path: .cpu)
+        let image = DetectorImage(uncheckedRows: qy, columns: qx, values: averaged, path: .cpu)
         let estimate = try ProbeSize.estimate(image)
         let final = zeroVacuum
             ? dampVacuum(image, center: (estimate.centerRow, estimate.centerColumn), alpha: estimate.radius) : image
@@ -70,7 +84,7 @@ public struct VacuumProbe: Sendable, Equatable {
     }
 
     /// py4DSTEM's get_shift: the first argmax of max(Re(IFFT2(FFT2(a) · conj(FFT2(b)))), 0), the roll that lays b on a.
-    static func alignmentShift(_ a: [Double], _ b: [Double], _ qy: Int, _ qx: Int, _ fft: FFT2D) -> (row: Int, column: Int) {
+    static func alignmentShift(_ a: [Double], _ b: [Double], _ qx: Int, _ fft: FFT2D) -> (row: Int, column: Int) {
         var ar = a, ai = [Double](repeating: 0, count: a.count)
         var br = b, bi = [Double](repeating: 0, count: b.count)
         fft.transform(&ar, &ai, inverse: false)
@@ -92,7 +106,7 @@ public struct VacuumProbe: Sendable, Equatable {
         let v = probe.values.indices.map { k in
             probe.values[k] * (hypot(Double(k / qx) - center.row, Double(k % qx) - center.column) < limit ? 1.0 : 0.0)
         }
-        return DetectorImage(detectorRows: probe.detectorRows, detectorColumns: qx, values: v, path: probe.path)
+        return DetectorImage(uncheckedRows: probe.detectorRows, columns: qx, values: v, path: probe.path)
     }
 
     /// py4DSTEM's Probe.zero_vacuum_sinusoid: the probe times sin(f)^p, f = clip(1 + (alpha (1 + s) − r) / (alpha w), 0, 1).
@@ -105,7 +119,7 @@ public struct VacuumProbe: Sendable, Equatable {
             let f = Swift.min(Swift.max(1 + (r - qrr) / ww, 0), 1)
             return probe.values[k] * pow(sin(f), p)
         }
-        return DetectorImage(detectorRows: probe.detectorRows, detectorColumns: qx, values: v, path: probe.path)
+        return DetectorImage(uncheckedRows: probe.detectorRows, columns: qx, values: v, path: probe.path)
     }
 }
 
@@ -184,7 +198,7 @@ public enum ProbeKernel {
     }
 
     static func image(_ like: DetectorImage, _ values: [Double]) -> DetectorImage {
-        DetectorImage(detectorRows: like.detectorRows, detectorColumns: like.detectorColumns, values: values, path: .cpu)
+        DetectorImage(uncheckedRows: like.detectorRows, columns: like.detectorColumns, values: values, path: .cpu)
     }
 
     /// q_r² + q_c² on the wrapped grid q = mod(arange(N) + N//2, N) − N//2 (integers, exact in Double).
@@ -219,11 +233,12 @@ public enum SyntheticProbe {
         }
         let (centreRow, centreColumn) = centre ?? (Double(qy) / 2.0, Double(qx) / 2.0)
         guard centreRow.isFinite, centreColumn.isFinite else { throw CuboVirtualError.invalidInput("a finite centre") }
-        let v = (0..<(qy * qx)).map { k -> Double in
+        let count = try checkedMapCount("A synthetic probe", rows: qy, columns: qx, elementBytes: MemoryLayout<Double>.stride)
+        let v = (0..<count).map { k -> Double in
             let r = Double(k / qx) - centreRow, c = Double(k % qx) - centreColumn
             let qr = (r * r + c * c).squareRoot() - radius
             return 1 / (1 + exp(4 * qr / width))
         }
-        return DetectorImage(detectorRows: qy, detectorColumns: qx, values: v, path: .cpu)
+        return DetectorImage(uncheckedRows: qy, columns: qx, values: v, path: .cpu)
     }
 }

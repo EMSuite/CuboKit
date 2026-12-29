@@ -19,7 +19,7 @@ package enum Fixtures {
         if let env = ProcessInfo.processInfo.environment["CUBOKIT_REAL_DATA"], !env.isEmpty {
             return URL(fileURLWithPath: env)
         }
-        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/CuboKit/real-data")
+        return URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Caches/CuboKit/real-data")
     }
     /// Whether `file` exists in the real-data directory: the one lookup every real-data suite is enabled by.
     package static func realDataHas(_ file: String) -> Bool {
