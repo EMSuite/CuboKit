@@ -430,7 +430,7 @@ Tolerance `2e-6` normwise maximum error with unit floor; see DocC Scope for nume
 | `get_reference_g1g2` | `LatticeStrain.reference` | done: plain component medians of caller-selected valid ROI |
 | `get_strain_from_reference_g1g2`, `get_rotated_strain_map` | `LatticeStrain.strain` | done: py4DSTEM reference, rotation and theta signs; caller maps per scan position |
 | App c809679c intensity-once fit | `fitIntensityOnce` | named option: Float32 vectors, Double normal equations, weight floor 1e-6, RMS residual; original helper pin |
-| App's strain refit | `fitRobust` | named option: `fitIntensityOnce`, then one pass that drops peaks off the lattice; `weightExponent` 0 to 2 is the kit's own, 1 the app's; compared with a transcription by hand, tolerance 1e-6 of the vector length (`StrainRobustTests`) |
+| App's strain refit | `fitRobust` | named option: `fitIntensityOnce`'s equations, then one pass that drops peaks off the lattice; `weightExponent` 0 to 2 is the kit's own, 0.5 by default since #124 (`docs/strain.md`, "The weight of a disk"), 1 the fit before; compared with a transcription by hand, tolerance 1e-6 of the vector length (`StrainRobustTests`) |
 | App c809679c MAD reference | `referenceMAD` | named option: Float32 MAD rejection with 2% scale floor and half-population fallback; original helper pin |
 | App c809679c cluster-consensus selection | `chooseBasisConsensus`, `consensusDiagnostics` (the same scoring for a supplied basis) | named option: repeated vector clusters, bounded condition/support scoring; original helper pin |
 
