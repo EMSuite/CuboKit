@@ -28,7 +28,7 @@ import CuboStrain
 
     /// Hand transcription of the app's robust fit in Double: weights floored at 1e-6 and divided by the largest above 1,
     /// weighted normal equations by Cramer's rule, one MAD pass.
-    func transcribedFit(_ unweighted: [LatticePeak], minimumPeaks: Int = 5, exponent: Double = 1) -> (g1: LatticeVector, g2: LatticeVector, origin: LatticeVector) {
+    func transcribedFit(_ unweighted: [LatticePeak], minimumPeaks: Int = 5, exponent: Double = 0.5) -> (g1: LatticeVector, g2: LatticeVector, origin: LatticeVector) {
         func fit(_ p: [LatticePeak]) -> (g1: LatticeVector, g2: LatticeVector, origin: LatticeVector) {
             let top = p.map { max($0.intensity, 1e-6) }.max()!, scale = top > 1 ? 1 / top : 1
             var a = [[Double]](repeating: [0, 0, 0], count: 3), bx = [0.0, 0, 0], by = [0.0, 0, 0]
@@ -102,7 +102,7 @@ import CuboStrain
         return numbers(a) == numbers(b)
     }
 
-    /// The power of the intensity (CuboKit#124): 1 is the default, and every power follows the transcription.
+    /// The power of the intensity (CuboKit#124): 0.5 is the default, and every power follows the transcription.
     @Test(arguments: [0, 0.5, 1, 1.5, 2]) func weightExponentMatchesTranscription(exponent: Double) throws {
         var peaks = lattice(rowScale: 0.99) { h, k in 1000 / Double(1 + h * h + 3 * k * k) }
         // Every node off its place by a different amount, so that each weight shows; one outlier.
@@ -117,7 +117,7 @@ import CuboStrain
             close(a, b, 1e-6, scale: 10)
         }
         let plain = try #require(try LatticeStrain.fitRobust(peaks))
-        #expect(sameBits(fit, plain) == (exponent == 1))
+        #expect(sameBits(fit, plain) == (exponent == 0.5))
         // Only ratios count, also from 1e10 on.
         let bright = peaks.map { var p = $0; p.intensity *= 1e12; return p }
         let again = try #require(try LatticeStrain.fitRobust(bright, weightExponent: exponent))
@@ -135,10 +135,10 @@ import CuboStrain
         return peaks
     }
 
-    /// The default gives the bits it gave before the power could be chosen (CuboKit 38f6d39): one set below 1e10 whose outlier is dropped, one above.
-    @Test func theDefaultFitKeepsItsBits() throws {
+    /// The intensity itself gives the bits of the fit before the power could be chosen (CuboKit 38f6d39): one set below 1e10 whose outlier is dropped, one above.
+    @Test func thePower1KeepsItsBits() throws {
         func bits(_ peaks: [LatticePeak]) throws -> [UInt32] {
-            let f = try #require(try LatticeStrain.fitRobust(peaks))
+            let f = try #require(try LatticeStrain.fitRobust(peaks, weightExponent: 1))
             return [f.origin.row, f.origin.column, f.basis.g1.row, f.basis.g1.column, f.basis.g2.row, f.basis.g2.column, f.residual].map { Float($0).bitPattern }
         }
         let ordinary = try bits(uneven(outlier: true) { 1000 / Double(1 + $0 % 7) })
@@ -152,7 +152,7 @@ import CuboStrain
         let peaks = uneven(outlier: false) { 500 / Double(1 + ($0 * $0) % 499) }
         #expect(peaks.map(\.intensity).min()! < 1.1, "the premise: about 1 to 500")
         let robust = try #require(try LatticeStrain.fitRobust(peaks, weightExponent: 2)), fit = try #require(try LatticeStrain.fit(peaks))
-        let one = try #require(try LatticeStrain.fitRobust(peaks))
+        let one = try #require(try LatticeStrain.fitRobust(peaks, weightExponent: 1))
         func numbers(_ f: LatticeFit) -> [Double] { [f.origin.row, f.origin.column, f.basis.g1.row, f.basis.g1.column, f.basis.g2.row, f.basis.g2.column] }
         func gap(_ a: LatticeFit, _ b: LatticeFit) -> Double { zip(numbers(a), numbers(b)).map { abs($0 - $1) }.max()! }
         #expect(gap(robust, fit) < 1e-5, "\(gap(robust, fit))")
@@ -308,21 +308,21 @@ import CuboStrain
             list.enumerated().map { i, p in StrainPeak(row: p.row + 0.05 * sin(Double(3 * i)), column: p.column, intensity: Double(1 + 7 * i % 11)) }
         }
         var o = StrainMapOptions(maximumPeakSpacing: 5)
-        #expect(o.robustWeightExponent == 1)
+        #expect(o.robustWeightExponent == 0.5)
         o.indexing = .basisRounding(); o.fitMethod = .robustIntensityOnce
         func map() throws -> StrainMapResult {
             try StrainMapping.compute(peaks: peaks, scanRows: 3, scanColumns: 3, detectorRows: 64, detectorColumns: 64,
                                       origin: .init(row: 0, column: 0), directions: StrainDirections.lattice(basis: basis), options: o)
         }
-        let one = try map()
-        o.robustWeightExponent = 0.5
         let half = try map()
+        o.robustWeightExponent = 1
+        let one = try map()
         #expect(half.refusedFitCount == 0 && half.valid.allSatisfy { $0 })
         for p in 0..<9 {
             let measured = peaks[p].map { LatticePeak(row: $0.row, column: $0.column, intensity: $0.intensity) }
             let indexed = try LatticeStrain.indexByRounding(peaks: measured, origin: .init(row: 0, column: 0), basis: basis,
                                                             tolerance: LatticeStrain.indexingTolerance(basis: basis))
-            let fit = try #require(try LatticeStrain.fitRobust(indexed, weightExponent: 0.5))
+            let fit = try #require(try LatticeStrain.fitRobust(indexed))
             #expect(half.g1Row[p] == fit.basis.g1.row && half.g2Row[p] == fit.basis.g2.row && half.g1Row[p] != one.g1Row[p])
         }
         // A power out of range is refused before the first position, not position by position.

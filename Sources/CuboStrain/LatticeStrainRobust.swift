@@ -9,24 +9,24 @@ extension LatticeStrain {
     ///
     /// Weights are the intensities floored at 1e-6 and divided by the largest weight when it exceeds 1, before every
     /// fit, so a very bright peak cannot trip the representability guard (the ratios are all the fit depends on).
-    /// Intensities of 1e10 and above are first divided by the largest intensity in Double (before the Float32 conversion
-    /// that would overflow or lose the small weights), so any finite intensity is accepted; below 1e10 the weights are
-    /// exactly those of earlier versions.
+    /// Any finite intensity is accepted: the ratios are taken in Double wherever Float32 would overflow or lose the small
+    /// weights.
     ///
-    /// `weightExponent` (0 to 2) is the power of the intensity a peak weighs with in the sum of squared distances. 1, the
-    /// default, is mac4DSTEM's rule and what counting noise asks for. 0 weights all peaks equally, and 2 is the weight of
-    /// py4DSTEM's `fit_lattice_vectors` (``fit(_:origin:minimumPeaks:)``, which drops no peak) down to a thousandth of the
-    /// brightest peak: fainter ones weigh 1e-6 here, the floor below, and less there. In a thick crystal
+    /// `weightExponent` (0 to 2) is the power of the intensity a peak weighs with in the sum of squared distances. The
+    /// default, 0.5, is the square root. 1 is what counting noise asks for, 0 weights all peaks equally, and 2 is the weight
+    /// of py4DSTEM's `fit_lattice_vectors` (``fit(_:origin:minimumPeaks:)``, which drops no peak) down to a thousandth of the
+    /// brightest peak: fainter ones weigh 1e-6 here, the floor below, and less there. In a crystal of 50 nm and more
     /// a bright disk is not filled evenly, so its correlation maximum lies off its centre by a fraction of a pixel that
-    /// does not shrink with the intensity; a smaller power then keeps a few bright disks from deciding the lattice. For
-    /// any power but 1 the weights are the intensities divided by the largest one, raised to the power in Double and
-    /// floored at 1e-6.
+    /// does not shrink with the intensity; a smaller power keeps a few bright disks from deciding the lattice.
+    /// `docs/strain.md` has the measured and the simulated case behind the default. With 1 the fit is, bit for bit, the one
+    /// of the versions before 0.5 became the default. For any power but 1 the weights are the intensities divided by the
+    /// largest one, raised to the power in Double and floored at 1e-6.
     /// The peak coordinates are relative to the diffraction origin; the returned origin is the fitted intercept in the
     /// same frame. Arithmetic follows the Float32 source (as ``fitIntensityOnce(_:)``): agreement with the Double
     /// formulas is about 1e-5 relative. Returns nil for fewer than `minimumPeaks` peaks or a singular design.
     /// Throws `invalidInput` for a non-finite coordinate, index or intensity, a coordinate or index of 1e10 or beyond
     /// (unrepresentable in the Float32 fit), a negative intensity, or a `weightExponent` outside 0 to 2.
-    public static func fitRobust(_ peaks: [LatticePeak], minimumPeaks: Int = 5, weightExponent: Double = 1) throws -> LatticeFit? {
+    public static func fitRobust(_ peaks: [LatticePeak], minimumPeaks: Int = 5, weightExponent: Double = 0.5) throws -> LatticeFit? {
         guard minimumPeaks >= 1, weightExponent >= 0, weightExponent <= 2,
               peaks.allSatisfy({ $0.vector.row.isFinite && $0.vector.column.isFinite && $0.intensity.isFinite && $0.intensity >= 0
                                  && $0.h.isFinite && $0.k.isFinite }),
