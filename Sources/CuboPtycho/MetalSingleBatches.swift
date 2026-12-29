@@ -30,11 +30,16 @@ private final class MetalPtychography: @unchecked Sendable {
     let ramp: any MTLComputePipelineState, exit: any MTLComputePipelineState, project: any MTLComputePipelineState
 
     static let shared: Result<MetalPtychography, CuboVirtualError> = {
+        #if targetEnvironment(simulator)
+        // There is a device, but MPSGraph throws an Objective-C exception on its first buffer, which ends the app (iOS 27.2).
+        return .failure(.metal("the Simulator does not run Metal Performance Shaders Graph"))
+        #else
         guard let device = MTLCreateSystemDefaultDevice() else { return .failure(.noMetalDevice) }
         guard MPSSupportsMTLDevice(device) else { return .failure(.metal("the device does not run Metal Performance Shaders")) }
         do { return .success(try MetalPtychography(device: device)) } catch let error as CuboVirtualError {
             return .failure(error)
         } catch { return .failure(.metal(error.localizedDescription)) }
+        #endif
     }()
 
     private init(device: any MTLDevice) throws {

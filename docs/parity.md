@@ -515,7 +515,10 @@ parked for later. Speed against py4DSTEM is in `docs/benchmarks.md`.
   each of the ten detector sizes tried (13 x 26 to 512 x 512, primes among them), was up to about four times less exact than vDSP's in
   Float32 (root mean square 1.1e-7 to 1.2e-6 of the pattern's) and gave the same bits twice. That was measured on an Apple Silicon Mac with
   the graph at its default optimisation level; the engine compiles it at level 0, for which `GraphFFTProbe` has yet to be run.
+  The engine itself holds the tolerances above on such a Mac (`MetalSingleTests`).
   Another batch size or another GPU may change the last digits, as they do not on the CPU path. The CPU stays the default.
+  In the iPad Simulator MPSGraph ends the process at its first buffer (iOS 27.2), so the path throws `CuboVirtualError.metal` there. It has
+  never run on a real iPad.
 - **Ptychography in Float32 from an object of ones.** The tolerances above hold as long as no far field vanishes up to rounding. On the usual start,
   a probe with an aperture on an object of ones, the far field outside the aperture is rounding noise, and the projection gives the
   measured amplitude there a phase that is noise too, on every path, the Double one included. The reconstructions then go different

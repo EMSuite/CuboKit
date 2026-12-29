@@ -27,7 +27,8 @@ extension SingleslicePtychography {
     ///
     /// `path: .metal` runs the transforms on the GPU, up to 256 positions at a time, and the CPU adds them up in the same order. It
     /// repeats to the bit on one machine and version of the system; unlike on the CPU, another batch size may change the last digits.
-    /// It throws `CuboVirtualError.noMetalDevice` or `.metal` where it cannot run and never falls back to the CPU.
+    /// It throws `CuboVirtualError.noMetalDevice` or `.metal` where it cannot run, as in the iPad Simulator, and never falls back to the CPU.
+    /// It has run on a Mac, never on a real iPad.
     ///
     /// Both Float32 paths agree with the Double path (object 1e-4, probe 1e-5 of its largest value) as long as no far field vanishes up to
     /// rounding. Where one does, as outside the aperture on a starting object of ones, its phase is rounding noise on every path, the Double one included: the

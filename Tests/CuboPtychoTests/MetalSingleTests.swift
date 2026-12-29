@@ -5,9 +5,19 @@ import Foundation
 import Synchronization
 import Testing
 
+/// Where `path: .metal` runs: the Simulator has a Metal device, but MPSGraph does not work with it.
+enum GraphPath {
+    #if targetEnvironment(simulator)
+    static let inSimulator = true
+    #else
+    static let inSimulator = false
+    #endif
+    static let runs = VirtualDiffraction.metalIsAvailable && !inSimulator
+}
+
 /// Single-slice ptychography with its transforms on the GPU (CuboKit#130), held to the Double path at the tolerances of the Float32
 /// path on the CPU: object 1e-4, probe 1e-5 of its largest value, errors 1e-5 relative at whole-pixel positions and 1e-4 at fractional ones.
-@Suite(.serialized, .enabled(if: VirtualDiffraction.metalIsAvailable, "no Metal device on this machine"))
+@Suite(.serialized, .enabled(if: GraphPath.runs, "no Metal device on this machine, or the Simulator's"))
 struct MetalSingleTests {
     typealias Scene = SinglePrecisionTests.Scene
     typealias Sizes = PositionBatches.Sizes
@@ -162,12 +172,14 @@ struct MetalSingleTests {
     }
 }
 
-/// Without a GPU `.metal` says so: it does not run on the CPU instead.
-@Suite(.enabled(if: !VirtualDiffraction.metalIsAvailable, "this machine has a Metal device"))
+/// Without a GPU, or in the Simulator, `.metal` says so: it does not end the app and does not run on the CPU instead.
+@Suite(.enabled(if: !GraphPath.runs, "this machine has a Metal device"))
 struct NoMetalSingleTests {
     @Test func theErrorIsTyped() throws {
         let s = try SinglePrecisionTests.scene()
-        #expect(throws: CuboVirtualError.noMetalDevice) {
+        let expected: CuboVirtualError = GraphPath.inSimulator
+            ? .metal("the Simulator does not run Metal Performance Shaders Graph") : .noMetalDevice
+        #expect(throws: expected) {
             try SingleslicePtychography.reconstructSingle(amplitudes: s.amplitudes.map { Float($0) }, positions: s.positions, object: s.object,
                                                           probe: s.probe, path: .metal)
         }

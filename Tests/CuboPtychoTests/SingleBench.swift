@@ -45,7 +45,7 @@ struct PtychoSingleBench {
 
     /// The Float32 iteration on the CPU and with its transforms on the GPU (CuboKit#130): the best of four single iterations, after one that
     /// compiles the kernels and the transforms' graphs. The graphs are compiled again in every call, so a call of ten iterations is timed too.
-    @Test(.enabled(if: VirtualDiffraction.metalIsAvailable, "no Metal device on this machine"),
+    @Test(.enabled(if: GraphPath.runs, "no Metal device on this machine, or the Simulator's"),
           arguments: [(64, 2048), (128, 1024), (165, 512), (256, 256), (512, 64)])
     func cpuAgainstMetal(d: Int, count: Int) throws {
         let n = d * d, side = Int(Double(count).squareRoot().rounded(.up)), size = 2 * d + 64
@@ -111,7 +111,7 @@ struct PtychoSingleBench {
         for iterations in [1, 5, 20] {
             let double = try SingleslicePtychography.reconstruct(amplitudes: amplitudes, positions: positions, object: ones, probe: probe, iterations: iterations)
             var line = String(format: "PTYCHOFLAT %d iterations: error Double %.5f", iterations, double.errors.last!)
-            for path in VirtualDiffraction.metalIsAvailable ? [ComputePath.cpu, .metal] : [.cpu] {
+            for path in GraphPath.runs ? [ComputePath.cpu, .metal] : [.cpu] {
                 let single = try SingleslicePtychography.reconstructSingle(amplitudes: floats, positions: positions, object: ones, probe: probe,
                                                                            iterations: iterations, path: path)
                 line += String(format: " | \(path) error %.5f, largest gap object %.1e, probe %.1e", single.errors.last!,
