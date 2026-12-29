@@ -4,7 +4,7 @@
 //
 //  WHY. `minimumRelativeIntensity` is a share of the brightest disk, 0.005 in py4DSTEM. Where the faintest real disks and the
 //  brightest noise lie on that scale depends on the exposure and on the brightest disk: on five published scans the rule below
-//  gives 0.0011 to 0.012 (docs/bragg.md), so no fixed value serves them all.
+//  gives 0.0012 to 0.012 (docs/bragg.md), so no fixed value serves them all.
 //
 //  THE RULE. A disk is usually there again at the next scan position, a noise maximum is not. A maximum of relative intensity a
 //  is an unrepeated one at the threshold t when a >= t and neither the position before nor the one after has a maximum of at

@@ -123,15 +123,16 @@ pattern, or the reason there is none: `.scanTooSmall` (no position has two neigh
 cut, so that the difference in disks per pattern can be shown, and `curve` the same over the range.
 
 **Five published scans** (26 scan lines of each, spread over the scan; sigmoid kernel, `sigma_cc` 2). Python is the same rule on a NumPy
-transcription of `find_Bragg_disks`, on the same 600 patterns; the last column repeats it on other sets of 600:
+transcription of `find_Bragg_disks`, on the same 600 patterns; the kit's value is Python's rounded up. The fourth column repeats it
+in Python on four other grids of 600 patterns:
 
 | Scan | Kit | Python, same patterns | Python, other patterns | Disks per pattern at 0.005 | at the measured cut |
 |---|---|---|---|---|---|
-| Al-Cu-Li A (Zenodo 6645396) | 0.00110 | 0.00110 | 0.00108 to 0.00123 | 23.0 | 28.1 |
-| Al-Cu-Li B (same) | 0.00154 | 0.00153 | 0.00153 to 0.00167 | 23.4 | 26.5 |
-| steel with G-phase (5597738) | 0.00136 | 0.00136 | 0.00143 to 0.00151 | 16.7 | 25.2 |
-| Al-Mg-Si with β″ (2652906) | 0.0118 | 0.0118 | 0.0108 to 0.0128 | 13.9 | 11.5 |
-| Sb₂Se₃ film (24723074) | 0.0114 | 0.0114 | 0.0096 to 0.0127 | 29.8 | 16.0 |
+| Al-Cu-Li A (Zenodo 6645396) | 0.00115 | 0.001145 | 0.00108 to 0.00119 | 23.2 | 28.9 |
+| Al-Cu-Li B (same) | 0.00155 | 0.001545 | 0.00150 to 0.00156 | 23.1 | 26.2 |
+| steel with G-phase (5597738) | 0.00144 | 0.001434 | 0.00137 to 0.00146 | 16.7 | 24.4 |
+| Al-Mg-Si with β″ (2652906) | 0.0119 | 0.01182 | 0.0118 to 0.0128 | 13.9 | 11.6 |
+| Sb₂Se₃ film (24723074) | 0.0106 | 0.01055 | 0.0101 to 0.0106 | 27.7 | 15.4 |
 
 **Whose rule.** Neither py4DSTEM nor pyxem has one. Setting a detection threshold by the noise maxima it lets
 through is standard (Rickgauer, Grigorieff & Denk, eLife 6 (2017) e25648, with a noise model). The neighbours take the model's place
