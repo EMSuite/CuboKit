@@ -1,6 +1,6 @@
 # ``CuboPtycho``
 
-CPU ptychography preprocessing, probe construction and single-slice, mixed-state and multislice reconstruction.
+Ptychography preprocessing, probe construction and single-slice, mixed-state and multislice reconstruction, single-slice also on the GPU.
 
 ## Topics
 

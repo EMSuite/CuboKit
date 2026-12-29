@@ -55,8 +55,9 @@ let package = Package(
         // Bragg disk detection's numeric core: py4DSTEM's find_Bragg_disks (hybrid cross-correlation with a probe kernel, maxima,
         // the filter cascade, parabolic and multicorr subpixel refinement), Double, CPU, with the 4DSTEM Studio variants as named options.
         .target(name: "CuboBragg", dependencies: ["CuboCore", "CuboVirtual", "CuboParallax", "CuboEmbedding"], swiftSettings: settings),
-        // CPU single-slice ptychography after py4DSTEM's SingleslicePtychography (probe construction, gradient descent).
-        .target(name: "CuboPtycho", dependencies: ["CuboCore"], swiftSettings: settings),
+        // Ptychography after py4DSTEM (probe construction, gradient descent), on the CPU; the Float32 single-slice engine also on Metal,
+        // with the path and the errors of CuboVirtual.
+        .target(name: "CuboPtycho", dependencies: ["CuboCore", "CuboVirtual"], swiftSettings: settings),
         // The "first ten minutes" example: CuboCore and CuboVirtual only, ImageIO for the PNGs.
         .executableTarget(name: "CuboFirstLook", dependencies: ["CuboCore", "CuboVirtual"],
                           path: "Examples/CuboFirstLook", swiftSettings: settings),
@@ -80,7 +81,7 @@ let package = Package(
 
         .testTarget(name: "CuboBraggTests", dependencies: ["CuboCore", "CuboVirtual", "CuboBragg", "CuboEmbedding"],
                     exclude: ["Fixtures"], swiftSettings: settings),
-        .testTarget(name: "CuboPtychoTests", dependencies: ["CuboPtycho", "CuboCore"], exclude: ["Fixtures"], swiftSettings: settings),
+        .testTarget(name: "CuboPtychoTests", dependencies: ["CuboPtycho", "CuboCore", "CuboVirtual"], exclude: ["Fixtures"], swiftSettings: settings),
     ],
     swiftLanguageModes: [.v6]
 )
