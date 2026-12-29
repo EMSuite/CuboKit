@@ -76,7 +76,7 @@ let package = Package(
                     exclude: ["Fixtures"], swiftSettings: settings),
         .testTarget(name: "CuboParallaxTests", dependencies: ["CuboCore", "CuboParallax"], exclude: ["Fixtures"],
                     swiftSettings: settings),
-        .testTarget(name: "CuboStrainTests", dependencies: ["CuboStrain", "CuboBragg"], exclude: ["Fixtures"], swiftSettings: settings),
+        .testTarget(name: "CuboStrainTests", dependencies: ["CuboCore", "CuboStrain", "CuboBragg"], exclude: ["Fixtures"], swiftSettings: settings),
         .testTarget(name: "CuboEmbeddingTests", dependencies: ["CuboEmbedding"], exclude: ["Fixtures"], swiftSettings: settings),
 
         .testTarget(name: "CuboBraggTests", dependencies: ["CuboCore", "CuboVirtual", "CuboBragg", "CuboEmbedding"],

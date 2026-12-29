@@ -43,8 +43,8 @@ warnings=$(grep -c "warning:" $log || true)
 
 # (c) Run, in an empty temporary directory.
 bin=$(swift build --disable-dependency-cache --jobs 2 -c debug --show-bin-path)
+# Nothing is deleted: the folder stays among the system's temporary files, which macOS clears itself.
 work=$(mktemp -d)
-trap 'rm -rf $work' EXIT
 out=$here/.build/readme-consumer-run.log
 set +e
 (cd $work && $bin/readme-consumer) >$out 2>&1
