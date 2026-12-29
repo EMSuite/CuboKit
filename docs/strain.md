@@ -74,7 +74,7 @@ map from EELS allows. RMS error of the profile, the median over the 50 rows, acr
 fit), and with the outlier pass 0.43 % with I, 0.30 % with √I, 0.31 % with I^0.25 and 0.34 % with equal weights; in the
 plane of the layers, where it should be 0: 0.94, 0.50, 0.28, 0.25 and 0.27 %. Position by position √I wins as well: 0.51 %
 against 0.63 % with I across the layers, 0.46 % against 0.64 % in their plane. The gain across the layers is all in the Si
-between them (0.27 % against 0.46 %). In the SiGe layers the columns are as far off as before (0.35 % against 0.34 %), and
+(0.27 % against 0.46 %). In the SiGe layers the columns are as far off as before (0.35 % against 0.34 %), and
 the values of the five layers are further from the expected ones (RMS 0.33 % against 0.18 %): the first should read 1.21 %
 and reads 0.71 % with √I, 1.32 % with I.
 
@@ -112,8 +112,9 @@ counting noise. In a thin specimen all of them are close; across the layers I is
 down, by 6 % at 3000 and 14 % at 1000.
 
 **With precession I is the better weight,** in thick crystals too: the disks are filled more evenly and the error falls to a
-third or less. √I then costs up to about 15 %, at most 0.05 % strain in this table. Set `weightExponent: 1` (in a scan
-`robustWeightExponent`) for precessed data. The same is likely for a patterned probe, which was not simulated.
+third or less from 10 000 electrons a pattern up, and by less at a lower dose. √I then costs up to about 20 %, at most
+0.05 % strain in this table. Set `weightExponent: 1` (in a scan `robustWeightExponent`) for precessed data. The same is
+likely for a patterned probe, which was not simulated.
 
 The error that is left in a thick crystal without precession comes from the disks, not from the weights. Not in the
 simulation: Kikuchi lines, other materials and zone axes.
