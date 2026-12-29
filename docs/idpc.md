@@ -17,7 +17,8 @@ columns. Default boundary: padding by 2. Default regularization: 1e-4, and 0 for
 Physical calibration accepts scan sampling in Å per pixel and reciprocal sampling
 in Å⁻¹ per detector pixel; the gradient scale is 2π times reciprocal sampling.
 No wavelength, voltage, unit-string parser, settings or calibration object is ported.
-The result is projected phase in radians up to its fixed zero-mean gauge, at full height only without regularization.
+The result is projected phase in radians up to its fixed zero-mean gauge, at full height only without regularization and
+within the limits below.
 
 ## Which boundary, and what the regularization costs
 
@@ -27,31 +28,43 @@ takes the gradient to end at the edge of the scan. A lattice comes out right, on
 
 `.mirrored` continues the phase beyond every edge as its mirror image (P. Bon, S. Monneret, B. Wattellier, Applied
 Optics 51, 5698, 2012, doi 10.1364/AO.51.005698), so the phase needs neither to vanish nor to repeat there, and no
-regularization is needed. Share of the true height of planted phases, a plane taken off both, from
-`tools/idpc/planted.py`:
+regularization is needed. The solve itself loses no height. What is taken off the shifts before it does.
 
-| Object | Defaults, 128 x 128 | Defaults, 256 x 256 | `.mirrored`, both | py4DSTEM `DPC`, 128 x 128 | py4DSTEM `DPC`, 256 x 256 |
-|---|---|---|---|---|---|
-| lattice, period 8 | 0.98 | 0.99 | 1.00 | 1.11 | 1.11 |
-| blob, sigma 10 | 0.75 | 0.72 | 1.00 | 0.93 | 0.98 |
-| blob, sigma 25 | 0.53 | 0.41 | 1.00 | 0.55 | 0.88 |
-| blob at the edge, sigma 15 | 0.48 | 0.40 | 1.00 | 0.84 | 0.91 |
-| step | 0.67 | 0.46 | 1.00 | 0.98 | 0.98 |
+Share of the true height of planted phases, a plane taken off both the map and the truth (`tools/idpc/planted.py`).
+"Mean off" is the call alone; "plane off" is the call after `CenterOfMassReference.planeFit`:
 
-py4DSTEM is version 0.14.19 with its defaults: up to 64 iterations, no high-pass filter, padding by 2. Its central
-differences overstate a fine lattice, and it stops before the widest features have grown to their height.
+| Object | Scan | Defaults, mean off | `.mirrored`, mean off | `.mirrored`, plane off | py4DSTEM, mean off | py4DSTEM, plane off (its default) |
+|---|---|---|---|---|---|---|
+| lattice, period 8 | 128 x 128 | 0.98 | 1.00 | 1.00 | 1.11 | 1.11 |
+| | 256 x 256 | 0.99 | 1.00 | 1.00 | 1.11 | 1.11 |
+| blob, sigma 10 | 128 x 128 | 0.75 | 1.00 | 0.92 | 1.00 | 0.93 |
+| | 256 x 256 | 0.72 | 1.00 | 0.98 | 1.00 | 0.98 |
+| blob, sigma 25 | 128 x 128 | 0.53 | 1.00 | 0.55 | 1.00 | 0.55 |
+| | 256 x 256 | 0.41 | 1.00 | 0.88 | 1.00 | 0.88 |
+| blob at the edge, sigma 15 | 128 x 128 | 0.48 | 1.00 | 0.84 | 1.00 | 0.84 |
+| | 256 x 256 | 0.40 | 1.00 | 0.91 | 1.00 | 0.91 |
+| step | 128 x 128 | 0.67 | 1.00 | 0.98 | 1.00 | 0.98 |
+| | 256 x 256 | 0.46 | 1.00 | 0.98 | 1.00 | 0.98 |
 
-What full height costs:
+py4DSTEM is the iterative `DPC` of version 0.14.19 with up to 64 iterations, no high-pass filter and padding by 2. For
+wide objects it gives what `.mirrored` gives after the same step; its central differences overstate a fine lattice.
 
+What to know before reading a height from the map:
+
+- **The mean slope of the phase is gone.** The call takes the mean off each component, because the position of the
+  undeflected beam is rarely known that well. So the map has no mean slope: a wedge comes back flat, and a step from one
+  side of the scan to the other comes back tilted. Without the plane taken off map and truth, the share of the step in
+  the table is 0.49 instead of 1.00.
+- **A slope left in the shifts bends the whole map.** Descan does that. A slope of 0.05 rad a step from edge to edge gives
+  a bowl of 3.19 rad instead of 0.44 rad with the defaults (256 x 256).
+- **Taking the slope off costs height.** `CenterOfMassReference.planeFit` removes descan, and with it the part of the
+  phase that is a parabolic dome or a saddle over the whole scan. By the table a blob whose width at half height is a
+  tenth of the scan keeps 98 %, a fifth about 90 %, half of the scan 55 %. A scan alone can't tell the two apart. An
+  origin measured apart from the specimen, on vacuum or on a reference scan, takes the descan off without this loss.
 - **Noise.** An empty specimen with 0.01 rad a step of noise in each shift gives a map that scatters by 0.0077 rad with
-  the defaults, 0.0095 rad with `.mirrored` and 0.0122 rad with py4DSTEM (256 x 256; it scales with the noise). For
+  the defaults, 0.0095 rad with `.mirrored` and 0.0124 rad with py4DSTEM (256 x 256; it scales with the noise). For
   counting noise alone and a uniform disk of radius k (Å⁻¹), a scan step s (Å) and N electrons a position, the noise is
   π k s / √N.
-- **A slope left in the shifts.** Descan or an origin that is a little off bends the whole map. A slope of 0.05 rad a
-  step from edge to edge gives a bowl of 3.19 rad instead of 0.44 rad (256 x 256). Take it off first with
-  `CenterOfMassReference.planeFit`, as py4DSTEM does by default, or subtract a measured origin. The plane fit also takes
-  off a real phase with the same slope, such as a specimen that thickens evenly towards its middle. A constant is
-  always taken off by the call. What a plane does not describe stays in the map.
 
 For a lattice on an even background keep the regularization, and do not label that map as a phase in radians. The same
 holds for `.mirrored` with a regularization above 0.
@@ -74,4 +87,4 @@ phase tolerance 1e-12 radians. No bit-exact claim. No microscope validation.
 Measured maximum absolute gaps: periodic 7.772e-16 rad, 2× padded 2.221e-16 rad,
 3× physically calibrated padded 3.331e-16 rad. Fixture size 16,353 bytes. The tests cover all pins, the periodic
 planted phase and the invalid calibration, input and overflow cases. The mirrored solve has no fixture: its tests plant every
-cosine that fits the scan (recovered within 1e-12) and the objects of the table.
+cosine that fits the scan and has no mean slope (recovered within 1e-12) and the objects of the table (share within 1 %).

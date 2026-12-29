@@ -10,11 +10,11 @@ import Testing
     /// are the single waves along one axis whose slope has a mean, because the call takes that mean off.
     @Test func everyCosineOfTheScanComesBack() throws {
         let rows = 7, columns = 10, rowStep = 0.8, columnStep = 1.1, scale = 2 * Double.pi * 0.17
-        var random = SystemRandomNumberGenerator(), truth = [Double](repeating: 0, count: rows * columns)
+        var truth = [Double](repeating: 0, count: rows * columns)
         var row = truth, column = truth
         for k in 0..<rows {
             for m in 0..<columns where !(k == 0 && m % 2 == 1) && !(m == 0 && k % 2 == 1) {
-                let a = Double.random(in: -1...1, using: &random)
+                let a = cos(Double(3 * k * k + 7 * m + 1))
                 let kr = Double.pi * Double(k) / Double(rows), kc = Double.pi * Double(m) / Double(columns)
                 for r in 0..<rows {
                     let u = kr * (Double(r) + 0.5)
@@ -80,6 +80,8 @@ import Testing
         let flatClean = try CenterOfMassReference.normalize(field(0, 0), reference: .planeFit).normalized
         let a = try IDPC.integrate(flat, boundary: .mirrored), b = try IDPC.integrate(flatClean, boundary: .mirrored)
         #expect(zip(a, b).allSatisfy { abs($0 - $1) < 1e-10 })
+        // It takes height of a blob this wide with it, as py4DSTEM's default does (docs/idpc.md: 0.55).
+        #expect(abs(Planted.share(b, of: truth.phase, size: size) - 0.55) < 0.01)
     }
 
     /// Without a value the regularization is 1e-4 as before for the other boundaries and 0 here.

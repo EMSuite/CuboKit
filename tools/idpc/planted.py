@@ -5,7 +5,9 @@ Prints the numbers of docs/idpc.md; writes nothing. Run with the environment of 
     python -I -B tools/idpc/planted.py [scan size, default 256]
 
 The phases have exact derivatives, one scan step apart. Each share is a least-squares fit to the truth with a plane taken
-off both. py4DSTEM's gradient has no 2 pi, so its phase is multiplied by it; it runs with the defaults of `DPC`.
+off both. "Plane off" takes the fitted plane off the shifts first (`CenterOfMassReference.planeFit`), which py4DSTEM's
+`DPC` does by default; its other column takes only the mean off (`fit_function="constant"`). py4DSTEM's gradient has no
+2 pi, so its phase is multiplied by it.
 """
 import contextlib
 import io
@@ -32,7 +34,7 @@ def fourier(row, column, regularization, mirrored):
     return p - p.mean()
 
 
-def py4dstem(row, column):
+def py4dstem(row, column, reference="plane"):
     import py4DSTEM
     from py4DSTEM.process.phase import DPC
     q = 0.02
@@ -44,7 +46,7 @@ def py4dstem(row, column):
         cube.calibration.set_Q_pixel_units("A^-1")
         dpc = DPC(cube, energy=300e3, verbose=False).preprocess(
             force_com_measured=[32 + f / (2 * np.pi * q) for f in (row, column)], force_com_rotation=0,
-            force_com_transpose=False, plot_center_of_mass=False, plot_rotation=False)
+            force_com_transpose=False, fit_function=reference, plot_center_of_mass=False, plot_rotation=False)
         dpc.reconstruct(progress_bar=False)
     p = 2 * np.pi * np.asarray(dpc.object_phase, float)
     return p - p.mean()
@@ -75,18 +77,28 @@ def cases(n):
 
 def main():
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 256
-    maps = {"default": lambda a, b: fourier(a, b, 1e-4, False), "mirrored": lambda a, b: fourier(a, b, 0, True), "py4DSTEM": py4dstem}
+    maps = {
+        "default": lambda a, b: fourier(a, b, 1e-4, False),
+        "mirrored": lambda a, b: fourier(a, b, 0, True),
+        "py4DSTEM, mean off": lambda a, b: py4dstem(a, b, "constant"),
+        "mirrored, plane off": lambda a, b: fourier(flat(a), flat(b), 0, True),
+        "py4DSTEM, plane off": py4dstem,
+    }
     print(f"scan {n} x {n}: share of the true height")
     for name, (t, a, b) in cases(n).items():
         t = flat(t)
         print(f"  {name}:", ", ".join(f"{k} {(flat(f(a, b)) * t).sum() / (t * t).sum():.2f}" for k, f in maps.items()), flush=True)
+    print("the same without taking a plane off the maps, their own means only")
+    for name, (t, a, b) in cases(n).items():
+        t = t - t.mean()
+        print(f"  {name}: mirrored {(maps['mirrored'](a, b) * t).sum() / (t * t).sum():.2f}")
     noise = [0.01 * np.random.default_rng(seed).standard_normal((2, n, n)) for seed in range(8)]
     print("empty specimen, 0.01 rad a step of noise in each shift: scatter of the map in rad")
-    print("  " + ", ".join(f"{k} {np.mean([f(*v).std() for v in noise[:3 if k == 'py4DSTEM' else 8]]):.4f}" for k, f in maps.items()))
+    print("  " + ", ".join(f"{k} {np.mean([f(*v).std() for v in noise[:3 if 'py4DSTEM' in k else 8]]):.4f}" for k, f in maps.items()))
     ramp = 0.05 * (np.arange(n) / (n - 1) - 0.5)
     a, b = np.broadcast_to(ramp[:, None], (n, n)), np.broadcast_to(ramp[None], (n, n))
     print("a slope of 0.05 rad a step from edge to edge left in the shifts: height of the map in rad")
-    print("  " + ", ".join(f"{k} {np.ptp(maps[k](a, b)):.2f}" for k in ("default", "mirrored")))
+    print("  " + ", ".join(f"{k} {np.ptp(maps[k](a, b)):.2f}" for k in ("default", "mirrored", "mirrored, plane off")))
 
 
 main()

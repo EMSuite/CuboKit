@@ -41,9 +41,10 @@ public enum IDPC {
     /// `regularization` is ε. Without a value it is 1e-4 for `.periodic` and `.zeroPadded`, and 0 for `.mirrored`. An ε above
     /// 0 weakens wide features: at 1e-4 the map of a 256 x 256 scan holds 72 % of a blob of sigma 10 scan positions and
     /// 46 % of a step, so it shows a lattice on an even background and is no phase in radians. `.mirrored` with ε = 0
-    /// returns the phase at full height, and with it whatever is wrong with the shifts at large distances: take a slope
-    /// such as descan off first (``CenterOfMassReference/planeFit``), else it bends the whole map. A constant is
-    /// always taken off here.
+    /// loses no height, up to the mean slope of the phase, which goes with the mean of the field. It also shows whatever is
+    /// wrong with the shifts at large distances: a slope left by descan bends the whole map.
+    /// ``CenterOfMassReference/planeFit`` takes the slope off, and with it height of features that are not small against
+    /// the scan (2 % at a tenth of its width, 45 % at half); an origin measured apart from the specimen does not.
     /// A padded grid that needs more than `memoryLimit` bytes (32 a point; half the physical memory by default) throws
     /// `MemoryCapExceeded`. The work space of the Fourier transform comes on top, up to another 32 a point.
     public static func integrate(_ field: ScanVectorField, rowSampling: Double = 1,
@@ -128,8 +129,8 @@ public enum IDPC {
     }
 
     /// Returns projected phase in radians, using ∇φ=2π·Q_sampling·CoM.
-    /// Sampling is in Å per scan pixel and Å⁻¹ per detector pixel. Only a map without regularization has the height of the
-    /// phase at every width; see `integrate`.
+    /// Sampling is in Å per scan pixel and Å⁻¹ per detector pixel. What the map loses of the
+    /// phase's height depends on the regularization and on what was taken off the field; see `integrate`.
     public static func integratePhysical(_ field: ScanVectorField, calibration: IDPCPhysicalCalibration,
                                          regularization: Double? = nil,
                                          boundary: IDPCBoundary = .zeroPadded(factor:2),
