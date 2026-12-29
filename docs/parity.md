@@ -386,9 +386,15 @@ Study rows: 53, of which 47 present, 5 partial, 1 missing.
 | Reference | CuboKit | State |
 |---|---|---|
 | NumPy transcription of app Fourier iDPC | `IDPC.integrate`, `integratePhysical`, `IDPCPhysicalCalibration`, `IDPCBoundary` | done: periodic/centered zero-padded boundaries, regularization and physical sampling; CPU Double |
+| Bon, Monneret and Wattellier, Applied Optics 51, 5698 (2012) | `IDPCBoundary.mirrored` | done: planted cosines without a mean slope recovered within `1e-12`, planted objects within 1 % of their height; py4DSTEM's `DPC` is iterative |
 
 Generator `tools/idpc/pins.py` explicitly distinguishes this oracle from py4DSTEM's
 iterative `DPC`. Absolute phase tolerance `1e-12` rad; details in `docs/idpc.md`.
+
+Known limit (issue 149): with the defaults, padding by 2 and regularization 1e-4, features wider than about ten scan
+positions come out too weak: 72 % of a blob of sigma 10 positions, 41 % at sigma 25 and 46 % of a step in a 256 x 256 scan,
+99 % of a lattice of period 8. `.mirrored` loses none of it, up to the mean slope of the phase. Taking a slope
+off the shifts first, as py4DSTEM does by default, costs height of its own; the table is in `docs/idpc.md`.
 
 ## Hot-pixel filtering details
 
