@@ -22,7 +22,8 @@ enum ParallaxCores {
         let cores = count
         let running = limit / max(kept + working, 1)                      // as many as fit while every one of them is running
         guard running >= cores else { return max(running, 1) }
-        return min((limit - cores * working) / max(kept, 1), 2 * cores)
+        guard kept > 0 else { return 2 * cores }                          // images that wait cost nothing
+        return min((limit - cores * working) / kept, 2 * cores)           // at least `cores`: that many fit with both
     }
 
     /// `make(i)` for the images `0..<images` side by side, a batch at a time (``batchSize(kept:working:limit:)``), and

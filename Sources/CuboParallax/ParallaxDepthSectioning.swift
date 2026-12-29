@@ -72,7 +72,7 @@ public struct ParallaxDepthSectioner: Sendable {
         var spectra: [([Double], [Double])] = []
         spectra.reserveCapacity(stack.count)
         // the spectra stay, so only the transforms' scratch counts
-        try ParallaxCores.batches(stack.count, kept: 0, working: Self.scratchBytes(fft), check: { try parallaxCheckCancelled(isCancelled) }, make: { i in
+        try ParallaxCores.batches(stack.count, kept: 0, working: Self.bytes(fft).scratch, check: { try parallaxCheckCancelled(isCancelled) }, make: { i in
             var re = stack[i], im = [Double](repeating: 0, count: count)
             fft.transform(&re, &im, inverse: false)
             return (re, im)
@@ -81,21 +81,26 @@ public struct ParallaxDepthSectioner: Sendable {
         self.sign = sign; self.envelope = envelope; self.fft = fft; self.spectra = spectra
     }
 
-    /// What a transform allocates beside the image: four grids where vDSP takes both lengths, else two lines (not counted).
-    private static func scratchBytes(_ fft: FFT2D) -> Int { fft.usesDFT ? 4 * fft.rows * fft.columns * MemoryLayout<Double>.stride : 0 }
+    /// The bytes an image of ``plane(atDepth:isCancelled:)`` holds until the end of its batch (the finished image) and while a core is at
+    /// it (its imaginary part and the transform's scratch: four grids where vDSP takes both lengths, else two lines, not counted).
+    static func bytes(_ fft: FFT2D) -> (kept: Int, imaginary: Int, scratch: Int) {
+        let image = fft.rows * fft.columns * MemoryLayout<Double>.stride
+        return (image, image, fft.usesDFT ? 4 * image : 0)
+    }
 
     /// The padded real plane at one depth: the mean over images of the sign-CTF-corrected stack after a
     /// Fourier shift of `-angle * depth / sampling` pixels. Only the shift phase and the inverse transform
     /// are computed here; the forward transforms were done in ``init(stack:rows:columns:probeAngles:sampling:wavelength:ctf:informationLimit:informationPower:isCancelled:)``.
     ///
     /// The images are computed a batch at a time: two for every core, fewer where a batch would take more than 256 MB (up to 48 bytes a
-    /// pixel and image; an image larger than that is computed alone). `isCancelled` is polled before every batch.
+    /// pixel and image, for each call that runs at the same time; an image larger than that is computed alone). `isCancelled` is polled
+    /// before every batch.
     public func plane(atDepth depth: Double, isCancelled: (() -> Bool)? = nil) throws -> [Double] {
         guard depth.isFinite else { throw ParallaxError.invalidInput }
         let count = rows * columns
         var mean = [Double](repeating: 0, count: count)
-        let imageBytes = count * MemoryLayout<Double>.stride                // the finished image waits, its imaginary part does not
-        try ParallaxCores.batches(spectra.count, kept: imageBytes, working: imageBytes + Self.scratchBytes(fft),
+        let bytes = Self.bytes(fft)
+        try ParallaxCores.batches(spectra.count, kept: bytes.kept, working: bytes.imaginary + bytes.scratch,
                                   check: { try parallaxCheckCancelled(isCancelled) }, make: { b in
             let sr = -probeAngles[b].row * depth / sampling.row, sc = -probeAngles[b].column * depth / sampling.column
             var (re, im) = spectra[b]

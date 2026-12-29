@@ -198,19 +198,27 @@ import Testing
     }
 
     /// No batch takes more than its limit unless it is a single image, and none is smaller than it must be.
-    @Test(arguments: [1, 4, 12, 40]) func theBatchesKeepToTheirMemory(_ cores: Int) {
+    @Test(arguments: Array(1...64)) func theBatchesKeepToTheirMemory(_ cores: Int) {
         ParallaxCores.$fixed.withValue(cores) {
             for (kept, working) in [(8, 40), (8, 8), (0, 32), (16, 0)] {
                 for side in [64, 256, 512, 1024, 1500, 2048, 4096, 8192] {
                     let limit = 256 << 20, k = kept * side * side, w = working * side * side
                     func bytes(_ images: Int) -> Int { images * k + min(images, cores) * w }
                     let size = ParallaxCores.batchSize(kept: k, working: w)
+                    #expect(size >= 1, "a batch of none would never end")
                     #expect(size == 1 || bytes(size) <= limit, "\(side), \(kept) and \(working)")
                     #expect(size == 2 * cores || bytes(size + 1) > limit, "\(side), \(kept) and \(working)")
                 }
             }
             #expect(ParallaxCores.batchSize(kept: 0, working: 0) == 2 * cores)
         }
+    }
+
+    /// Doubles a pixel that a depth plane holds: 16 x 24 is a size vDSP's DFT takes, 9 x 8 is not.
+    @Test func theBytesOfADepthPlane() {
+        let with = ParallaxDepthSectioner.bytes(FFT2D(rows: 16, columns: 24)), without = ParallaxDepthSectioner.bytes(FFT2D(rows: 9, columns: 8))
+        #expect(with == (3072, 3072, 12288))
+        #expect(without == (576, 576, 0))
     }
 
     @Test func badOffsetsAreRefused() {
