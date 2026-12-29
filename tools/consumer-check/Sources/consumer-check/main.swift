@@ -101,6 +101,12 @@ check("BraggDisks.detect", braggPeaks.count == 2 && abs(braggPeaks[0].row - 24.3
 try check("BraggDiskOptions variants", BraggDiskOptions.mac4DSTEM.nonFinitePixels == .neighbourMedian
       && BraggDiskOptions.detectorAdapted(detectorRows: 64, detectorColumns: 64).edgeBoundary == 2
       && ProbeRingHint.outerEdge(of: DetectorImage(detectorRows: 8, detectorColumns: 8, values: [Double](repeating: 0, count: 64), path: .cpu)) == nil)
+// The disk threshold measured from a scan: every pattern the same, so nothing in it is noise.
+let braggScan = try MemoryCube(shape: CubeShape(scanRows: 4, scanColumns: 12, detectorRows: 48, detectorColumns: 48),
+                               values: (0..<48).flatMap { _ in braggValues.map { Float($0) } })
+let braggThreshold = try await BraggThreshold.measure(in: braggScan, kernel: braggKernel, options: braggOptions, probeRadius: 4)
+check("BraggThreshold.measure", braggThreshold.value == BraggThreshold.Settings().range.lowerBound && braggThreshold.patternCount == 40
+      && braggThreshold.atGivenThreshold?.disksPerPattern == 2)
 do {
     var bad = BraggDiskOptions()
     bad.upsampleFactor = 2

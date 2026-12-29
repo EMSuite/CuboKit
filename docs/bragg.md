@@ -108,18 +108,19 @@ exposure. `BraggThreshold.measure(in:kernel:options:probeRadius:settings:isCance
 
 **The rule.** A disk is usually there again at the next scan position, a noise maximum is not. A maximum of relative intensity `a` is
 unrepeated at the threshold `t` when `a >= t` and neither the position before nor the one after in the scan line has a maximum of
-at least `t / 2` within the match radius, which is half the probe radius and at least 1.5 px. The threshold is the lowest one at
-and above which at most one pattern in twenty holds an unrepeated maximum. With `b` the brightest partner, `a` is unrepeated for
-`2b < t <= a`, so the rule is evaluated exactly. The value is rounded up to three digits: the number shown is the number used.
+at least `t / 2` within the match radius, which is half the probe radius and at least 1.5 px. The threshold is the lowest one of the
+range at and above which at most one pattern in twenty holds an unrepeated maximum. With `b` the brightest partner, `a` is unrepeated
+for `2b < t <= a`, so the rule is evaluated exactly. The value is rounded up to three digits: the number shown is the number used.
 
-**What it reads.** About 600 patterns (`Settings.patternCount`), in runs of seven neighbours spread over the whole scan, of which
-three are judged: 1400 patterns read. The runs are the same on every call. Detection is the caller's (`options`, without the peak
-cap), down to half of the lowest threshold tried (`Settings.range`, 0.0003 to 0.03).
+**What it reads.** 600 patterns are judged (`Settings.patternCount`), on an even grid over the scan; in a smaller scan every position
+with two neighbours. With their neighbours that is up to 1800 patterns read. Detection is the caller's (`options`, without the peak
+cap), down to half of the lowest threshold considered (`Settings.range`, 0.0003 to 0.03). With a `minimumAbsoluteIntensity`, half of it
+is enough for a neighbour. A pattern is judged when it and both neighbours have maxima.
 
 **What it returns.** `outcome` holds the threshold with the share of patterns that hold an unrepeated maximum and the disks per
-pattern, or the reason there is none: `.scanTooSmall` (no position has two neighbours), `.tooFewPatterns` (fewer than 20 with a
-disk), `.aboveRange` (noise at every threshold tried). `atGivenThreshold` is the same at the options' own cut, so that the
-difference in disks per pattern can be shown, and `curve` the same over the range.
+pattern, or the reason there is none: `.scanTooSmall` (no position has two neighbours), `.tooFewPatterns` (fewer than 20 judged),
+`.aboveRange` (too many unrepeated maxima at the highest threshold considered). `atGivenThreshold` is the same at the options' own
+cut, so that the difference in disks per pattern can be shown, and `curve` the same over the range.
 
 **Five published scans** (26 scan lines of each, spread over the scan; sigmoid kernel, `sigma_cc` 2). Python is the same rule on a NumPy
 transcription of `find_Bragg_disks`, on the same 600 patterns; the last column repeats it on other sets of 600:

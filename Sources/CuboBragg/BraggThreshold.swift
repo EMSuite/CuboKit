@@ -18,6 +18,8 @@
 //  neighbours take the model's place, because a Poisson model at one height over the noise left 0.4, 2.5 and 13.6 noise
 //  maxima a pattern on three of these scans. One pattern in twenty, half the threshold and the match radius are this kit's choices.
 //
+//  The absolute cut works the same way: a partner may have half of `minimumAbsoluteIntensity`.
+//
 //  LIMITS. A noise maximum can have another one near its place in a neighbour by chance, and it does not count then: on
 //  simulated scans up to twice as many patterns as asked for held one. What stands at the same place in every pattern (a hot
 //  pixel, a seam between detector tiles) counts as repeated. Where the scan step is larger than the grains, real disks count as
@@ -34,24 +36,34 @@ public struct BraggThreshold: Sendable, Equatable {
     public struct Settings: Sendable, Equatable {
         /// The share of patterns that may hold an unrepeated maximum, above 0 and below 1.
         public var unrepeatedShare = 0.05
-        /// How many patterns are judged, spread over the scan (all of a smaller one). Each needs its two neighbours, and
-        /// neighbours are shared, so about 7 patterns are read for 3 judged.
+        /// How many patterns are judged, on an even grid over the scan (up to one grid row more). In a smaller scan every
+        /// position with two neighbours is. The neighbours are read too, so up to three patterns for one judged.
         public var patternCount = 600
-        /// The thresholds considered. When even the lowest passes, it is the result; when the highest does not, there is none.
+        /// The thresholds considered. When all of them pass, the lowest is the result; when the highest does not, there is none.
         public var range: ClosedRange<Double> = 0.0003...0.03
 
         public init() {}
     }
 
     /// Why a scan has no measured threshold.
-    public enum Refusal: Error, Sendable, Hashable {
+    public enum Refusal: Error, Sendable, Hashable, LocalizedError {
         /// No position has two neighbours in a scan line: fewer than three rows and fewer than three columns.
         case scanTooSmall
-        /// Fewer patterns with a maximum than it takes for one of them to be within `Settings.unrepeatedShare`.
+        /// Fewer judged patterns than it takes for one of them to be within `Settings.unrepeatedShare`. A pattern is judged when
+        /// it and both its neighbours have maxima.
         case tooFewPatterns(Int)
-        /// Too many patterns hold an unrepeated maximum even at the highest threshold considered. Either the scan step is larger
-        /// than the grains, or the patterns are mostly noise.
+        /// Too many patterns hold an unrepeated maximum at the highest threshold considered. Either the scan step is larger than
+        /// the grains, or the patterns are mostly noise.
         case aboveRange
+
+        public var errorDescription: String? {
+            switch self {
+            case .scanTooSmall: "Bragg disk threshold: no scan position has a neighbour on both sides"
+            case .tooFewPatterns(let n): "Bragg disk threshold: only \(n) patterns could be compared with both neighbours"
+            case .aboveRange:
+                "Bragg disk threshold: even at the highest threshold tried, too many patterns hold a disk that neither neighbour shows"
+            }
+        }
     }
 
     /// What a threshold lets through in the judged patterns.
@@ -77,50 +89,70 @@ public struct BraggThreshold: Sendable, Equatable {
     public var value: Double? { if case .success(let point) = outcome { point.threshold } else { nil } }
 
     /// Measures the threshold on patterns spread over `source`, detected with `options` (its `minimumRelativeIntensity`,
-    /// `maximumPeaks` and `subpixel` aside). The same scan and options give the same result.
+    /// `maximumPeaks` and `subpixel` aside). The same scan and options give the same result. Runs off the caller's actor. Throws
+    /// what `BraggDisks.detectAll` throws for the options, the shapes and a pattern that fails.
     ///
     /// - Parameters:
-    ///   - probeRadius: the disk radius in pixels. Two maxima are the same disk within half of it, and at least within 1.5 pixels.
+    ///   - probeRadius: the disk radius in pixels, above 0. Two maxima are the same disk within half of it, and at least within
+    ///     1.5 pixels; nil takes 1.5.
     ///   - isCancelled: polled between batches of patterns; when it returns true the call throws `CancellationError`.
-    ///   - progress: called after each batch with the fraction done, in (0, 1].
+    ///   - progress: called after each batch with the fraction done, in (0, 1], 1 after the last.
     public static func measure(in source: some CubeSource, kernel: DetectorImage, options: BraggDiskOptions = BraggDiskOptions(),
                                probeRadius: Double? = nil, settings: Settings = Settings(),
                                isCancelled: @Sendable () -> Bool = { false },
                                progress: @Sendable (Double) -> Void = { _ in }) async throws -> BraggThreshold {
+        try await withInterruption(nil) {
+            try await measured(source, kernel, options, probeRadius, settings, batchBytes: ScanTiling.automaticTileBytes,
+                               isCancelled, progress)
+        }
+    }
+
+    /// `measure`, reading about `batchBytes` of patterns at a time.
+    static func measured(_ source: some CubeSource, _ kernel: DetectorImage, _ options: BraggDiskOptions, _ probeRadius: Double?,
+                         _ settings: Settings, batchBytes: Int, _ isCancelled: @Sendable () -> Bool = { false },
+                         _ progress: @Sendable (Double) -> Void = { _ in }) async throws -> BraggThreshold {
         try options.validate()
         try settings.validate()
+        if let probeRadius, !(probeRadius > 0 && probeRadius.isFinite) {
+            throw CuboBraggError.invalidOption("probeRadius must be finite and above 0 (\(probeRadius))")
+        }
         let shape = source.shape
         guard shape.detectorRows == kernel.detectorRows, shape.detectorColumns == kernel.detectorColumns else {
             throw CuboBraggError.shapeMismatch("the cube's detector is \(shape.detectorRows) × \(shape.detectorColumns), "
                 + "the kernel \(kernel.detectorRows) × \(kernel.detectorColumns)")
         }
         let detector = try BraggDetector(kernel: kernel)
-        var o = options
-        o.minimumRelativeIntensity = settings.range.lowerBound / 2   // a partner may be half as bright
-        o.maximumPeaks = .max
-        let runs = runs(scanRows: shape.scanRows, scanColumns: shape.scanColumns, patternCount: settings.patternCount)
+        let given = options.minimumRelativeIntensity
+        // Down to half of the lowest threshold asked about, for the partners; never 0, which would switch the reference off.
+        let lowest = max(min(settings.range.lowerBound, given) / 2, .leastNormalMagnitude)
+        let places = positions(scanRows: shape.scanRows, scanColumns: shape.scanColumns, patternCount: settings.patternCount)
         let patternBytes = shape.detectorCount * MemoryLayout<Float>.stride
-        let batch = max(1, ScanTiling.automaticTileBytes / (patternBytes * runLength))
+        let batch = max(1, batchBytes / (3 * patternBytes))
         var judged: [Neighbourhood] = []
-        for start in stride(from: 0, to: runs.count, by: batch) {
+        var known: [Int: Maxima?] = [:]   // by scan-order index; what the last batch and this one share is not read twice
+        for start in stride(from: 0, to: places.count, by: batch) {
             try Task.checkCancellation()
             if isCancelled() { throw CancellationError() }
-            let part = runs[start..<min(runs.count, start + batch)]
+            let part = places[start..<min(places.count, start + batch)]
+            let needed = Set(part.flatMap { [$0.before, $0.at, $0.after] })
+            known = known.filter { needed.contains($0.key) }
+            let new = needed.filter { !known.keys.contains($0) }.sorted()
             var patterns: [DiffractionPattern] = []
-            for run in part { for p in run { patterns.append(try await source.readPattern(row: p.row, column: p.column)) } }
-            let found = try maxima(of: patterns, detector: detector, options: o)
-            var first = 0
-            for run in part {
-                for k in stride(from: 1, to: run.count - 1, by: 2) {
-                    guard let pattern = found[first + k] else { continue }
-                    judged.append(Neighbourhood(pattern: pattern, neighbours: [found[first + k - 1] ?? [], found[first + k + 1] ?? []]))
-                }
-                first += run.count
+            for index in new {
+                patterns.append(try await source.readPattern(row: index / shape.scanColumns, column: index % shape.scanColumns))
             }
-            progress(Double(start + part.count) / Double(runs.count))
+            for (index, found) in zip(new, try maxima(of: patterns, detector: detector, options: options, lowest: lowest)) {
+                known.updateValue(found, forKey: index)
+            }
+            for place in part {
+                guard let own = known[place.at] ?? nil, let before = known[place.before] ?? nil,
+                      let after = known[place.after] ?? nil, !own.maxima.isEmpty else { continue }
+                judged.append(Neighbourhood(pattern: own.maxima, neighbours: [before.partners, after.partners]))
+            }
+            progress(Double(start + part.count) / Double(places.count))
         }
-        return measure(judged, hadPositions: !runs.isEmpty, given: options.minimumRelativeIntensity,
-                       matchRadius: matchRadius(probeRadius: probeRadius), settings: settings)
+        return measure(judged, hadPositions: !places.isEmpty, given: given, matchRadius: matchRadius(probeRadius: probeRadius),
+                       settings: settings)
     }
 
     // MARK: The rule
@@ -132,8 +164,7 @@ public struct BraggThreshold: Sendable, Equatable {
     }
 
     static func matchRadius(probeRadius: Double?) -> Double {
-        guard let probeRadius, probeRadius.isFinite else { return 1.5 }
-        return max(1.5, probeRadius / 2)
+        max(1.5, (probeRadius ?? 0) / 2)
     }
 
     /// The rule of the file header on patterns already detected down to half of `settings.range.lowerBound`.
@@ -154,21 +185,22 @@ public struct BraggThreshold: Sendable, Equatable {
             return Point(threshold: t, unrepeatedShare: Double(unrepeated) / Double(n), disksPerPattern: Double(disks) / Double(n))
         }
 
-        // From the brightest threshold down: a pattern counts from `upTo` on and no longer at `above`.
+        // From the highest threshold down: a pattern counts from `upTo` on and no longer at `above`.
+        let low = settings.range.lowerBound, high = settings.range.upperBound
         var changes: [(at: Double, by: Int)] = []
-        for span in spans.joined() { changes += [(span.upTo, 1), (span.above, -1)] }
+        for span in spans.joined() where span.above < high { changes += [(min(span.upTo, high), 1), (span.above, -1)] }
         changes.sort { $0.at > $1.at }
         var count = 0, k = 0
-        var threshold = settings.range.lowerBound
-        while k < changes.count {
+        var threshold: Double? = low
+        while k < changes.count, changes[k].at >= low {
             let at = changes[k].at
             while k < changes.count, changes[k].at == at { count += changes[k].by; k += 1 }
-            if count > allowed { threshold = max(threshold, justAbove(at)); break }
+            if count > allowed { threshold = at < high ? min(justAbove(at), high) : nil; break }
         }
 
-        let low = settings.range.lowerBound, high = settings.range.upperBound, steps = 40
+        let steps = 40
         let curve = (0...steps).map { (i: Int) -> Point in point(low * pow(high / low, Double(i) / Double(steps))) }
-        return BraggThreshold(outcome: threshold <= high ? .success(point(threshold)) : .failure(.aboveRange),
+        return BraggThreshold(outcome: threshold.map { .success(point($0)) } ?? .failure(.aboveRange),
                               atGivenThreshold: point(given), curve: curve, patternCount: n)
     }
 
@@ -178,7 +210,7 @@ public struct BraggThreshold: Sendable, Equatable {
         let neighbours = one.neighbours.map { $0.sorted { $0.row < $1.row } }
         var spans: [(above: Double, upTo: Double)] = []
         for peak in one.pattern {
-            var partner = 0.0
+            var partner = -Double.infinity   // none: unrepeated at every threshold, 0 included
             for peaks in neighbours {
                 // The first that is not too far up; from there to the last that is not too far down.
                 var low = 0, high = peaks.count
@@ -219,42 +251,52 @@ public struct BraggThreshold: Sendable, Equatable {
 
     // MARK: Positions and detection
 
-    /// Patterns in one run of neighbours: every second one inside it is judged, so three in seven.
-    static let runLength = 7
-
-    /// Runs of neighbouring positions, spread over the scan and the same on every call. They lie along the scan rows, in a scan
-    /// of fewer than three columns down the columns. Empty when no position has two neighbours.
-    static func runs(scanRows: Int, scanColumns: Int, patternCount: Int) -> [[(row: Int, column: Int)]] {
+    /// The positions to judge, as scan-order indices with those of their neighbours: an even grid over all positions that have
+    /// two, in scan order (down the columns in a scan of fewer than three columns). Empty when no position has two.
+    static func positions(scanRows: Int, scanColumns: Int, patternCount: Int) -> [(before: Int, at: Int, after: Int)] {
         let alongRows = scanColumns >= 3
-        let lines = alongRows ? scanRows : scanColumns, length = alongRows ? scanColumns : scanRows
-        guard length >= 3 else { return [] }
-        let size = min(runLength, length), perLine = length / size, total = lines * perLine
-        let judgedPerRun = (size - 1) / 2
-        let wanted = min(total, (patternCount + judgedPerRun - 1) / judgedPerRun)
-        // Steps of about 0.618 of all runs, a number without a common factor with them: no run twice, no pattern of the scan met
-        // in step.
-        var step = max(1, Int(Double(total) * 0.618))
-        while greatestCommonDivisor(step, total) != 1 { step += 1 }
-        return (0..<wanted).map { k in
-            let index = k * step % total, line = index / perLine, start = index % perLine * size
-            return (start..<(start + size)).map { alongRows ? (line, $0) : ($0, line) }
+        let lines = alongRows ? scanRows : scanColumns
+        let places = (alongRows ? scanColumns : scanRows) - 2   // of a line, those with two neighbours
+        guard lines > 0, places > 0 else { return [] }
+        let wanted = min(patternCount, lines * places)
+        // As many lines and places as make the grid about square on the scan.
+        let share: Double = Double(wanted) * Double(lines) / Double(places)
+        let placeCount = min(places, dividedUp(wanted, by: min(lines, max(1, Int(share.squareRoot().rounded(.up))))))
+        let lineCount = min(lines, dividedUp(wanted, by: placeCount))
+        let step = alongRows ? 1 : scanColumns
+        return (0..<lineCount).flatMap { (i: Int) -> [(before: Int, at: Int, after: Int)] in
+            let line = (2 * i + 1) * lines / (2 * lineCount)
+            return (0..<placeCount).map { (j: Int) -> (before: Int, at: Int, after: Int) in
+                let place = 1 + (2 * j + 1) * places / (2 * placeCount)
+                let at = alongRows ? line * scanColumns + place : place * scanColumns + line
+                return (at - step, at, at + step)
+            }
         }
     }
 
-    private static func greatestCommonDivisor(_ a: Int, _ b: Int) -> Int { b == 0 ? a : greatestCommonDivisor(b, a % b) }
+    private static func dividedUp(_ a: Int, by b: Int) -> Int { a / b + (a % b == 0 ? 0 : 1) }
 
-    /// The maxima of each pattern as the relative cut sees them (`intensity` over the reference, at the pixel of the maximum),
-    /// at their parabolic positions. Nil for a pattern without a reference maximum.
-    private static func maxima(of patterns: [DiffractionPattern], detector: BraggDetector,
-                               options: BraggDiskOptions) throws -> [[BraggPeak]?] {
-        var found = [[BraggPeak]?](repeating: nil, count: patterns.count)
+    /// One pattern's maxima at their parabolic positions, `intensity` over the reference of the relative cut.
+    struct Maxima {
+        /// Above the options' absolute cut.
+        var maxima: [BraggPeak]
+        /// Above half of it: what a neighbour is compared with.
+        var partners: [BraggPeak]
+    }
+
+    /// Down to the relative intensity `lowest`. Nil for a pattern without a reference maximum.
+    private static func maxima(of patterns: [DiffractionPattern], detector: BraggDetector, options: BraggDiskOptions,
+                               lowest: Double) throws -> [Maxima?] {
+        var found = [Maxima?](repeating: nil, count: patterns.count)
         var failures = [(any Error)?](repeating: nil, count: patterns.count)
         found.withUnsafeMutableBufferPointer { found in
             failures.withUnsafeMutableBufferPointer { failures in
                 guard let out = found.baseAddress, let fail = failures.baseAddress else { return }
                 let o = SharedBuffer(base: out), f = SharedBuffer(base: fail)
                 DispatchQueue.concurrentPerform(iterations: patterns.count) { k in
-                    do { o.base[k] = try maxima(of: patterns[k], detector: detector, options: options) } catch { f.base[k] = error }
+                    do {
+                        o.base[k] = try maxima(of: patterns[k], detector: detector, options: options, lowest: lowest)
+                    } catch { f.base[k] = error }
                 }
             }
         }
@@ -262,18 +304,28 @@ public struct BraggThreshold: Sendable, Equatable {
         return found
     }
 
-    private static func maxima(of pattern: DiffractionPattern, detector: BraggDetector, options: BraggDiskOptions) throws -> [BraggPeak]? {
+    private static func maxima(of pattern: DiffractionPattern, detector: BraggDetector, options: BraggDiskOptions,
+                               lowest: Double) throws -> Maxima? {
         let rows = pattern.detectorRows, columns = pattern.detectorColumns
         let image = try DetectorImage(detectorRows: rows, detectorColumns: columns, values: pattern.values.map { Double($0) }, path: .cpu)
         let correlation = try detector.correlate(image, options: options).real
-        var pixel = options, parabolic = options
-        pixel.subpixel = .pixel
-        parabolic.subpixel = .parabolic
-        let (peaks, funnel) = try BraggMaxima.findWithFunnel(in: correlation, rows: rows, columns: columns, options: pixel)
-        guard let reference = funnel.relativeReferenceIntensity, reference > 0 else { return nil }
-        // The refinement follows the selection and keeps its order.
-        let places = try BraggMaxima.find(in: correlation, rows: rows, columns: columns, options: parabolic)
-        return zip(peaks, places).map { BraggPeak(row: $1.row, column: $1.column, intensity: $0.intensity / reference) }
+        func relative(absolute: Double) throws -> [BraggPeak]? {
+            var pixel = options
+            pixel.minimumAbsoluteIntensity = absolute
+            pixel.minimumRelativeIntensity = lowest
+            pixel.maximumPeaks = .max
+            var parabolic = pixel
+            pixel.subpixel = .pixel
+            parabolic.subpixel = .parabolic
+            // The cut acts on the intensity at the pixel of the maximum. The refinement follows it and keeps the order.
+            let (peaks, funnel) = try BraggMaxima.findWithFunnel(in: correlation, rows: rows, columns: columns, options: pixel)
+            guard let reference = funnel.relativeReferenceIntensity, reference > 0 else { return nil }
+            let places = try BraggMaxima.find(in: correlation, rows: rows, columns: columns, options: parabolic)
+            return zip(peaks, places).map { BraggPeak(row: $1.row, column: $1.column, intensity: $0.intensity / reference) }
+        }
+        let cut = options.minimumAbsoluteIntensity
+        guard let partners = try relative(absolute: cut > 0 ? cut / 2 : cut) else { return nil }
+        return Maxima(maxima: cut > 0 ? try relative(absolute: cut) ?? [] : partners, partners: partners)
     }
 }
 
