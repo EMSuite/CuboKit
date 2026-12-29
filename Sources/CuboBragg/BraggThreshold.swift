@@ -20,10 +20,11 @@
 //
 //  The absolute cut works the same way: a partner may have half of `minimumAbsoluteIntensity`.
 //
-//  LIMITS. A noise maximum can have another one near its place in a neighbour by chance, and it does not count then: on
-//  simulated scans up to twice as many patterns as asked for held one. What stands at the same place in every pattern (a hot
-//  pixel, a seam between detector tiles) counts as repeated. Where the scan step is larger than the grains, real disks count as
-//  unrepeated: the threshold comes out too high and weak disks are lost, or there is none (`Refusal.aboveRange`).
+//  LIMITS. A noise maximum can have another one near its place in a neighbour by chance, and it does not count then. The
+//  share grows as the match radius nears the peak spacing: on simulated scans with 5 px spacing 5 to 8 % of the patterns held one
+//  at radii up to 3 px, 11 to 19 % at 4.5 px. What stands at the same place in every pattern (a hot pixel, a seam between
+//  detector tiles) counts as repeated. Where the scan step is larger than the grains, real disks count as unrepeated: the
+//  threshold comes out too high and weak disks are lost, or there is none (`Refusal.aboveRange`).
 //
 
 import CuboCore
@@ -50,7 +51,7 @@ public struct BraggThreshold: Sendable, Equatable {
         /// No position has two neighbours in a scan line: fewer than three rows and fewer than three columns.
         case scanTooSmall
         /// Fewer judged patterns than it takes for one of them to be within `Settings.unrepeatedShare`. A pattern is judged when
-        /// it and both its neighbours have maxima.
+        /// it and both its neighbours have maxima, among them the reference of the relative cut.
         case tooFewPatterns(Int)
         /// Too many patterns hold an unrepeated maximum at the highest threshold considered. Either the scan step is larger than
         /// the grains, or the patterns are mostly noise.
@@ -175,8 +176,7 @@ public struct BraggThreshold: Sendable, Equatable {
             BraggThreshold(outcome: .failure(why), atGivenThreshold: nil, curve: [], patternCount: n)
         }
         guard hadPositions else { return nothing(.scanTooSmall) }
-        let allowed = Int(settings.unrepeatedShare * Double(n) + 1e-9)
-        guard allowed >= 1 else { return nothing(.tooFewPatterns(n)) }
+        guard n > 0 else { return nothing(.tooFewPatterns(0)) }
 
         let spans = judged.map { unrepeatedSpans($0, matchRadius: matchRadius) }
         func point(_ t: Double) -> Point {
@@ -185,8 +185,15 @@ public struct BraggThreshold: Sendable, Equatable {
             return Point(threshold: t, unrepeatedShare: Double(unrepeated) / Double(n), disksPerPattern: Double(disks) / Double(n))
         }
 
+        let low = settings.range.lowerBound, high = settings.range.upperBound, steps = 40
+        let curve = (0...steps).map { (i: Int) -> Point in point(low * pow(high / low, Double(i) / Double(steps))) }
+        func result(_ outcome: Result<Point, Refusal>) -> BraggThreshold {
+            BraggThreshold(outcome: outcome, atGivenThreshold: point(given), curve: curve, patternCount: n)
+        }
+        let allowed = Int(settings.unrepeatedShare * Double(n) + 1e-9)
+        guard allowed >= 1 else { return result(.failure(.tooFewPatterns(n))) }
+
         // From the highest threshold down: a pattern counts from `upTo` on and no longer at `above`.
-        let low = settings.range.lowerBound, high = settings.range.upperBound
         var changes: [(at: Double, by: Int)] = []
         for span in spans.joined() where span.above < high { changes += [(min(span.upTo, high), 1), (span.above, -1)] }
         changes.sort { $0.at > $1.at }
@@ -197,11 +204,8 @@ public struct BraggThreshold: Sendable, Equatable {
             while k < changes.count, changes[k].at == at { count += changes[k].by; k += 1 }
             if count > allowed { threshold = at < high ? min(justAbove(at), high) : nil; break }
         }
-
-        let steps = 40
-        let curve = (0...steps).map { (i: Int) -> Point in point(low * pow(high / low, Double(i) / Double(steps))) }
-        return BraggThreshold(outcome: threshold.map { .success(point($0)) } ?? .failure(.aboveRange),
-                              atGivenThreshold: point(given), curve: curve, patternCount: n)
+        guard let threshold else { return result(.failure(.aboveRange)) }
+        return result(.success(point(threshold)))
     }
 
     /// The thresholds at which a pattern holds an unrepeated maximum: above `above`, up to and with `upTo`, brightest first and

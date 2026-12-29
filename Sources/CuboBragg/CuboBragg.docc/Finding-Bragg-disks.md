@@ -35,7 +35,7 @@ let peaks = vectors[0, 0]                                                // the 
 
 `minimumRelativeIntensity` is a share of the brightest disk. How far down real disks reach before the noise starts depends on
 the exposure, so ``BraggThreshold`` measures it: a disk that neither neighbouring scan position shows is counted as noise, and the
-threshold is the lowest one at which at most one pattern in twenty holds such a disk.
+threshold is the lowest one at and above which at most one pattern in twenty holds such a disk.
 
 ```swift
 var options = BraggDiskOptions()

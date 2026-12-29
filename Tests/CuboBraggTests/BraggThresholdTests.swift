@@ -90,8 +90,10 @@ import Testing
     @Test func whatCannotBeMeasuredIsSaid() {
         let beam = Self.peak(30, 30, 1)
         let clean = Neighbourhood(pattern: [beam], neighbours: [[beam], [beam]])
-        #expect(Self.measure([Neighbourhood](repeating: clean, count: 19)).outcome == .failure(.tooFewPatterns(19)))
-        #expect(Self.measure([]).outcome == .failure(.tooFewPatterns(0)))
+        let few = Self.measure([Neighbourhood](repeating: clean, count: 19)), none = Self.measure([])
+        #expect(few.outcome == .failure(.tooFewPatterns(19)) && few.curve.count == 41)
+        #expect(few.atGivenThreshold == .init(threshold: 0.005, unrepeatedShare: 0, disksPerPattern: 1), "to compare with all the same")
+        #expect(none.outcome == .failure(.tooFewPatterns(0)) && none.curve.isEmpty && none.atGivenThreshold == nil)
         let moving = Neighbourhood(pattern: [beam, Self.peak(10, 10, 0.2)], neighbours: [[beam], [beam]])
         let refused = Self.measure([Neighbourhood](repeating: moving, count: 40))
         #expect(refused.outcome == .failure(.aboveRange) && refused.value == nil)
@@ -241,21 +243,21 @@ import Testing
     }
 
     /// Many counts: the faint disk is far above the noise and below py4DSTEM's 0.005, which loses it. Few counts: 0.005 is in the
-    /// noise. The measured threshold is right for both. Up to 15 % of the patterns may hold a false maximum, not 5 %: in this
-    /// small pattern a noise maximum often has another one near its place in a neighbour by chance (LIMITS of the file header).
+    /// noise. The measured threshold is right for both. A few more than the 5 % of the patterns may hold a false
+    /// maximum, because one can have another near its place in a neighbour by chance (LIMITS of the file header).
     @Test func theMeasuredThresholdKeepsFaintDisksAndLeavesTheNoise() async throws {
         let bright = try Self.scan(counts: 1e4, background: 0.002, faint: 0.004)
         let low = try await BraggThreshold.measure(in: bright, kernel: Self.kernel(), options: Self.options)
         let t = try #require(low.value)
         let atLow = try await Self.truth(bright, at: t), fixed = try await Self.truth(bright, at: 0.005)
         #expect(t > 0.0004 && t < 0.002 && atLow.faintFound == 1 && fixed.faintFound < 0.2, "\(t) \(atLow) \(fixed)")
-        #expect(atLow.withFalse < 0.15, "\(t) \(atLow)")
+        #expect(atLow.withFalse < 0.08, "\(t) \(atLow)")
 
         let dim = try Self.scan(counts: 300, background: 0.05, faint: 0.05)
         let high = try await BraggThreshold.measure(in: dim, kernel: Self.kernel(), options: Self.options)
         let u = try #require(high.value)
         let atHigh = try await Self.truth(dim, at: u), noisy = try await Self.truth(dim, at: 0.005)
-        #expect(u > 0.005 && atHigh.withFalse < 0.15 && noisy.withFalse > 0.5, "\(u) \(atHigh) \(noisy)")
+        #expect(u > 0.005 && atHigh.withFalse < 0.08 && noisy.withFalse > 0.5, "\(u) \(atHigh) \(noisy)")
         #expect(atHigh.faintFound == 1)
         #expect(try #require(high.atGivenThreshold).unrepeatedShare > 0.5)
 
@@ -323,6 +325,9 @@ import Testing
     /// Batches of one judged pattern give the same as one batch, the progress ends at 1, and nothing runs on the main thread.
     @MainActor @Test func batchesProgressAndThreads() async throws {
         let cube = try Self.scan(counts: 1e4, background: 0.002, faint: 0.004)
+        let here = ThresholdLog()
+        here.sawThread()
+        #expect(here.touchedMain, "the log knows the main thread when it sees it")
         let log = ThresholdLog()
         let whole = try await BraggThreshold.measure(in: cube, kernel: Self.kernel(), options: Self.options,
                                                      isCancelled: { log.sawThread(); return false }, progress: { log.report($0) })
@@ -332,6 +337,43 @@ import Testing
                                                       { false }, { small.report($0) })
         #expect(parts == whole && small.seen.count == whole.patternCount && small.seen.last == 1)
         #expect(zip(small.seen, small.seen.dropFirst()).allSatisfy { $0 < $1 })
+    }
+
+    /// Part of the positions on a grid, each pattern read once although neighbours are shared, in many batches too.
+    @Test(arguments: [1, 48 * 48 * 4 * 3 * 50])
+    func eachPatternIsReadOnce(batchBytes: Int) async throws {
+        let source = CountingSource(try Self.scan(counts: 1e4, background: 0.002, faint: 0.004))
+        var settings = BraggThreshold.Settings()
+        settings.patternCount = 200
+        let measured = try await BraggThreshold.measured(source, Self.kernel(), Self.options, nil, settings, batchBytes: batchBytes)
+        #expect(measured.patternCount >= 200 && measured.patternCount < 12 * 26)
+        let places = BraggThreshold.positions(scanRows: Self.scanRows, scanColumns: Self.scanColumns, patternCount: 200)
+        let needed = Set(places.flatMap { [$0.before, $0.at, $0.after] })
+        #expect(await source.reads.sorted() == needed.sorted())
+    }
+
+    /// Relative to the second brightest, or to the brightest away from the beam (both a tenth of it): ten times the threshold.
+    @Test func theReferenceIsTheOptionsOwn() async throws {
+        let cube = try Self.scan(counts: 1e4, background: 0.002, faint: 0.004)
+        let t = try #require(try await BraggThreshold.measure(in: cube, kernel: Self.kernel(), options: Self.options).value)
+        for change: (inout BraggDiskOptions) -> Void in [{ $0.relativeToPeak = 1 }, { $0.relativeReferenceMinimumRadius = 5 }] {
+            var o = Self.options
+            change(&o)
+            let u = try #require(try await BraggThreshold.measure(in: cube, kernel: Self.kernel(), options: o).value)
+            #expect(u > 8 * t && u < 12 * t, "\(u) against \(t)")
+        }
+    }
+
+    @Test func aCancelledTaskStops() async throws {
+        let cube = try Self.scan(counts: 1e4, background: 0.002, faint: 0.004)
+        let task = Task { () -> Bool in
+            withUnsafeCurrentTask { $0?.cancel() }
+            do {
+                _ = try await BraggThreshold.measure(in: cube, kernel: Self.kernel(), options: Self.options)
+                return false
+            } catch is CancellationError { return true } catch { return false }
+        }
+        #expect(await task.value)
     }
 
     /// A blank frame is not judged, nor are the two beside it, which have one neighbour left.
@@ -376,12 +418,34 @@ import Testing
     }
 }
 
+/// A cube that notes which patterns are read.
+private actor CountingSource: CubeSource {
+    let cube: MemoryCube
+    nonisolated let shape: CubeShape
+    private(set) var reads: [Int] = []
+    init(_ cube: MemoryCube) { self.cube = cube; shape = cube.shape }
+    func readPattern(row: Int, column: Int) async throws -> DiffractionPattern {
+        reads.append(row * shape.scanColumns + column)
+        return try await cube.readPattern(row: row, column: column)
+    }
+    func readScanTile(rows: Range<Int>) async throws -> ScanTile { try await cube.readScanTile(rows: rows) }
+}
+
 private final class ThresholdLog: @unchecked Sendable {
     private let lock = NSLock()
     private var fractions: [Double] = [], onMain = false
+    /// `Thread.isMainThread` is false for the main actor's work under Swift Testing on Linux, so the main queue is marked.
+    private static let mark: DispatchSpecificKey<Bool> = {
+        let key = DispatchSpecificKey<Bool>()
+        DispatchQueue.main.setSpecific(key: key, value: true)
+        return key
+    }()
     var seen: [Double] { lock.withLock { fractions } }
     var touchedMain: Bool { lock.withLock { onMain } }
-    func sawThread() { let main = Thread.isMainThread; lock.withLock { onMain = onMain || main } }
+    func sawThread() {
+        let main = Thread.isMainThread || DispatchQueue.getSpecific(key: Self.mark) == true
+        lock.withLock { onMain = onMain || main }
+    }
     func report(_ f: Double) { sawThread(); lock.withLock { fractions.append(f) } }
 }
 
