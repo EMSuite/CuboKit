@@ -510,11 +510,12 @@ parked for later. Speed against py4DSTEM is in `docs/benchmarks.md`.
   on fewer cores at large detectors (1024 x 1024 three). The Double, multislice and
   mixed-state engines and position correction still need the whole stack.
 - **Single-slice ptychography on Metal.** `reconstructSingle(path: .metal)` runs the transforms, the exit wave and the projection on the
-  GPU in Float32, for every detector size; the CPU adds the positions up in scan order. It is held to the Double path at the Float32
-  tolerances of the CPU path: object 1e-4 and probe 1e-5 absolute, errors 1e-5 relative (1e-4 at fractional positions). MPSGraph's
-  Fourier transform is up to about four times less exact than vDSP's in Float32 (root mean square 1e-7 to 1.2e-6 of the pattern's,
-  measured on 13 x 26 to 512 x 512). The same input gives the same bits on one machine; another batch size or another GPU may change
-  the last digits, as the CPU path's do not. The CPU stays the default.
+  GPU in Float32; the CPU adds the positions up in scan order. It is held to the Double path at the Float32 tolerances of the CPU path:
+  object 1e-4, probe 1e-5 of its largest value, errors 1e-5 relative (1e-4 at fractional positions). MPSGraph's Fourier transform took
+  each of the ten detector sizes tried (13 x 26 to 512 x 512, primes among them), was up to about four times less exact than vDSP's in
+  Float32 (root mean square 1.1e-7 to 1.2e-6 of the pattern's) and gave the same bits twice. That was measured on an Apple Silicon Mac with
+  the graph at its default optimisation level; the engine compiles it for the GPU alone, for which `GraphFFTProbe` has yet to be run.
+  Another batch size or another GPU may change the last digits, as they do not on the CPU path. The CPU stays the default.
 - **Ptychography in Float32 from an object of ones.** The tolerances above hold as long as no far field vanishes up to rounding. On the usual start,
   a probe with an aperture on an object of ones, the far field outside the aperture is rounding noise, and the projection gives the
   measured amplitude there a phase that is noise too, on every path, the Double one included. The reconstructions then go different

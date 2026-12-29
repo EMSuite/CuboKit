@@ -4,13 +4,20 @@ import CuboPtycho
 
 /// 0.7.0: the Float32 single-slice engine against the Double engine, on amplitudes that come from a known object (a smooth
 /// phase object read through a Gaussian probe, naive DFT), so the data is consistent and the iteration is well conditioned.
-/// Tolerances (float32, measured 2.9e-5 object / 1.5e-6 probe after 3 iterations on a unit-modulus object): object 1e-4
-/// absolute, probe 1e-5 absolute, error history 1e-5 relative.
+/// Tolerances (Float32): object 1e-4 absolute, probe 1e-5 of its largest value, error history 1e-5 relative. Measured on this scene after 3
+/// iterations: object 5.4e-6, probe 1.7e-6 of its largest value.
 @Suite struct SinglePrecisionTests {
     static let d = 32, objectSize = 80, count = 36
 
     struct Scene {
         let amplitudes: [Double], positions: [PtychographyPosition], object: PtychographyArray, probe: PtychographyArray
+
+        /// The same scene with every amplitude, and with it the probe, `factor` times as large.
+        func brighter(by factor: Double) throws -> Scene {
+            try Scene(amplitudes: amplitudes.map { $0 * factor }, positions: positions, object: object,
+                      probe: PtychographyArray(rows: probe.rows, columns: probe.columns, real: probe.real.map { $0 * factor },
+                                               imaginary: probe.imaginary.map { $0 * factor }))
+        }
     }
 
     static func scene() throws -> Scene {
@@ -55,7 +62,7 @@ import CuboPtycho
                          probe: PtychographyArray(rows: d, columns: d, real: probeRe, imaginary: [Double](repeating: 0, count: d * d)))
     }
 
-    /// A Float32 result against the Double path's: object 1e-4 and probe 1e-5 absolute, the error history relative.
+    /// A Float32 result against the Double path's: object 1e-4 absolute, probe 1e-5 of its largest value, the error history relative.
     static func expectAgreement(_ reference: SingleslicePtychography.Result, _ single: SingleslicePtychography.Result, errors: Double,
                                 _ comment: Comment? = nil, sourceLocation: SourceLocation = #_sourceLocation) {
         func gap(_ a: [Double], _ b: [Double]) -> Double {      // a NaN must fail, max() would skip it
@@ -63,8 +70,9 @@ import CuboPtycho
         }
         #expect(gap(reference.object.real, single.object.real) <= 1e-4, comment, sourceLocation: sourceLocation)
         #expect(gap(reference.object.imaginary, single.object.imaginary) <= 1e-4, comment, sourceLocation: sourceLocation)
-        #expect(gap(reference.probe.real, single.probe.real) <= 1e-5, comment, sourceLocation: sourceLocation)
-        #expect(gap(reference.probe.imaginary, single.probe.imaginary) <= 1e-5, comment, sourceLocation: sourceLocation)
+        let peak = zip(reference.probe.real, reference.probe.imaginary).map { hypot($0, $1) }.max()!
+        #expect(gap(reference.probe.real, single.probe.real) <= 1e-5 * peak, comment, sourceLocation: sourceLocation)
+        #expect(gap(reference.probe.imaginary, single.probe.imaginary) <= 1e-5 * peak, comment, sourceLocation: sourceLocation)
         #expect(reference.errors.count == single.errors.count, comment, sourceLocation: sourceLocation)
         for (a, b) in zip(reference.errors, single.errors) { #expect(abs(a - b) <= errors * abs(a), comment, sourceLocation: sourceLocation) }
     }
@@ -78,6 +86,16 @@ import CuboPtycho
         Self.expectAgreement(reference, single, errors: 1e-5)
         #expect(single.errors[2] < single.errors[0])      // it converges
         #expect(single.positions.count == s.positions.count)
+    }
+
+    /// Patterns with many counts make a probe far above 1. Its tolerance grows with it, the object's does not.
+    @Test(arguments: [10.0, 1000, 100_000]) func brightPatterns(factor: Double) throws {
+        let s = try Self.scene().brighter(by: factor)
+        let reference = try SingleslicePtychography.reconstruct(amplitudes: s.amplitudes, positions: s.positions, object: s.object,
+                                                                probe: s.probe, iterations: 3)
+        let single = try SingleslicePtychography.reconstruct(amplitudes: s.amplitudes, positions: s.positions, object: s.object,
+                                                             probe: s.probe, iterations: 3, precision: .single)
+        Self.expectAgreement(reference, single, errors: 1e-5)
     }
 
     @Test func singleHonoursTheOptions() throws {
@@ -129,7 +147,7 @@ import CuboPtycho
 /// Fractional positions on a non-square detector (32 x 48, both lengths vDSP takes): a swapped row/column ramp or a transposed
 /// layout error shows here and not on the square, integer-position scene. The amplitudes are the forward model of a known object
 /// (naive separable DFT, the probe shifted by the Fourier ramp), so the iteration is well conditioned; the single path must agree
-/// with the Double path (object 1e-4, probe 1e-5, errors 1e-4 relative).
+/// with the Double path (object 1e-4, probe 1e-5 of its largest value, errors 1e-4 relative).
 @Suite struct SinglePrecisionNonSquareTests {
     /// Naive 2-D DFT, `e^{-+2 pi i ...}`, unnormalised both ways (the caller divides for the inverse).
     static func dft(_ re: [Double], _ im: [Double], rows: Int, columns: Int, sign: Double) -> ([Double], [Double]) {

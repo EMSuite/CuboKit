@@ -12,7 +12,7 @@
 //
 //  The transforms are MPSGraph's, the rest kernels compiled from the source below in Metal's safe math mode with its
 //  precise functions. The CPU adds a finished batch to the sums, in scan order as the CPU engine does, while the GPU works on the next
-//  one: adding on the GPU would need atomic operations, whose order, and with it the last digits, changes from run to run.
+//  one: adding the positions in parallel on the GPU would need atomic operations, whose order, and with it the last digits, changes from run to run.
 //
 
 #if canImport(MetalPerformanceShadersGraph)
@@ -208,9 +208,10 @@ final class MetalSingleBatches: SingleBatches {
 
     func add(_ range: Range<Int>, amplitudes: UnsafePointer<Float>, object: (re: OwnedBuffer<Float>, im: OwnedBuffer<Float>),
              to sums: UpdateSums<Float>, errors: OwnedBuffer<Float>, check: () throws -> Void) throws {
+        // `commands` is kept until the batch is done: it wraps the buffers in `parts`.
         typealias Work = (positions: Range<Int>, set: Buffers, commands: MPSCommandBuffer, parts: [any MTLCommandBuffer])
         var running: Work?
-        defer { running?.parts.forEach { $0.waitUntilCompleted() } }      // an error leaves no committed batch that still writes
+        defer { running?.parts.forEach { $0.waitUntilCompleted() } }      // on an error, wait for the batch that was handed over last
         func finish(_ work: Work) throws {
             for commands in work.parts {
                 commands.waitUntilCompleted()
@@ -261,7 +262,7 @@ final class MetalSingleBatches: SingleBatches {
 
     /// Encodes a batch and returns the command buffers it went into, in order. MPSGraph may commit what is encoded so far and go on in a
     /// new buffer; `commands` then speaks for the last one only, and a failure of an earlier one would pass unseen. Two commits within
-    /// one transform would hide the buffer between them: nothing in MPSGraph shows that one.
+    /// one transform would hide the buffer between them; its failure is not checked here.
     private func encode(_ set: Buffers, _ commands: MPSCommandBuffer) throws -> [any MTLCommandBuffer] {
         var parts = [commands.rootCommandBuffer]
         func transform(_ executable: MPSGraphExecutable, _ input: MPSGraphTensorData, _ output: MPSGraphTensorData) {

@@ -4,7 +4,8 @@ import CuboVirtual
 import Foundation
 
 /// The arithmetic of a ptychographic engine: `double` is the kit's reference path; `single` runs the heavy loops in Float32
-/// (vDSP's Float DFT, half the memory) and agrees with `double` (object 1e-4, probe 1e-5) as long as no far field vanishes up to rounding;
+/// (vDSP's Float DFT, half the memory) and agrees with `double` (object 1e-4, probe 1e-5 of its largest value) as long as no far
+/// field vanishes up to rounding;
 /// `SingleslicePtychography.reconstructSingle` says what happens where one does.
 public enum PtychographyPrecision: Sendable, Equatable {
     case double
@@ -28,8 +29,8 @@ extension SingleslicePtychography {
     /// repeats to the bit on one machine and version of the system; unlike on the CPU, another batch size may change the last digits.
     /// It throws `CuboVirtualError.noMetalDevice` or `.metal` where it cannot run and never falls back to the CPU.
     ///
-    /// Both Float32 paths agree with the Double path (object 1e-4, probe 1e-5) as long as no far field vanishes up to rounding. Where one does, as
-    /// outside the aperture on a starting object of ones, its phase is rounding noise on every path, the Double one included: the
+    /// Both Float32 paths agree with the Double path (object 1e-4, probe 1e-5 of its largest value) as long as no far field vanishes up to
+    /// rounding. Where one does, as outside the aperture on a starting object of ones, its phase is rounding noise on every path, the Double one included: the
     /// reconstructions then go different ways, and their objects and error curves differ visibly (`docs/parity.md` has numbers).
     public static func reconstructSingle(
         amplitudes: [Float], positions: [PtychographyPosition],

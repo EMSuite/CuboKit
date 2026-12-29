@@ -6,7 +6,7 @@ import Synchronization
 import Testing
 
 /// Single-slice ptychography with its transforms on the GPU (CuboKit#130), held to the Double path at the tolerances of the Float32
-/// path on the CPU: object 1e-4 and probe 1e-5 absolute, errors 1e-5 relative at whole-pixel positions and 1e-4 at fractional ones.
+/// path on the CPU: object 1e-4, probe 1e-5 of its largest value, errors 1e-5 relative at whole-pixel positions and 1e-4 at fractional ones.
 @Suite(.serialized, .enabled(if: VirtualDiffraction.metalIsAvailable, "no Metal device on this machine"))
 struct MetalSingleTests {
     typealias Scene = SinglePrecisionTests.Scene
@@ -23,6 +23,11 @@ struct MetalSingleTests {
 
     @Test func wholePixelPositions() throws {
         let s = try SinglePrecisionTests.scene()
+        SinglePrecisionTests.expectAgreement(try Self.double(s), try Self.metal(s), errors: 1e-5)
+    }
+
+    @Test func brightPatterns() throws {
+        let s = try SinglePrecisionTests.scene().brighter(by: 1000)
         SinglePrecisionTests.expectAgreement(try Self.double(s), try Self.metal(s), errors: 1e-5)
     }
 
