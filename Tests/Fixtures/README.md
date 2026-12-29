@@ -53,6 +53,7 @@ Every fixture below names its origin. One is not a Python pin: `CuboParallaxTest
 | `CuboParallaxTests/Fixtures/aberrations.json` | 17.4 KB | `tools/parallax/aberration_pins.py`, `tools/parallax/app_pins.py` |  |
 | `CuboParallaxTests/Fixtures/alignment.json` | 161.9 KB | `tools/parallax/pins.py` |  |
 | `CuboParallaxTests/Fixtures/appvariants.json` | 160.0 KB | `tools/parallax/app_pins.py` |  |
+| `CuboParallaxTests/Fixtures/continue.json` | 10.5 KB | `tools/parallax/continue_pins.py` |  |
 | `CuboParallaxTests/Fixtures/depth.json` | 66.2 KB | `tools/parallax/depth_pins.py` |  |
 | `CuboParallaxTests/Fixtures/legacy050.json` | 45.7 KB | CuboParallax 0.5.0 (see above) | regression golden, not a Python pin |
 | `CuboParallaxTests/Fixtures/preprocess.json` | 110.5 KB | `tools/parallax/preprocess_pins.py`, `tools/ptycho/preprocess_pins.py` |  |

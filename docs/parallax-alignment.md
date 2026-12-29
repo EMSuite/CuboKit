@@ -46,8 +46,8 @@ wrapping: integer inverse shifts within that same tolerance; smooth fractional i
 
 ## The reconstruct call (`ParallaxReconstruction`)
 
-`ParallaxReconstruction.reconstruct(_:options:isCancelled:progress:)` ports py4DSTEM `Parallax.reconstruct` (`process/phase/parallax.py`,
-pin `f050d207`); `ParallaxReconstruction.process(_:shape:reciprocalSampling:scanSampling:energyEV:options:isCancelled:progress:)` chains
+`ParallaxReconstruction.reconstruct(_:options:continuing:memoryLimit:isCancelled:progress:)` ports py4DSTEM `Parallax.reconstruct` (`process/phase/parallax.py`,
+pin `f050d207`); `ParallaxReconstruction.process(_:shape:reciprocalSampling:scanSampling:energyEV:options:memoryLimit:isCancelled:progress:)` chains
 `ParallaxPreprocessing.prepare`, `reconstruct` and, if asked, `ParallaxSubpixel.kernelDensity` or
 `correctPositions` (with the same arguments the single steps take) and returns every product
 (`ParallaxProcessingResult`: the preprocessing, the reconstruction, the wavelength, the upsampling limits, the upsampled
@@ -87,8 +87,31 @@ Schedule and update per bin, as in the source:
 Named option (from mac4DSTEM's original driver): `emptySchedule = .singlePassAtMinimumBin`. When the bright-field
 disk is one pixel wide, no binning is possible; py4DSTEM raises `IndexError` from `bin_vals[-1]` (here
 `ParallaxError.invalidInput`, the default) when `numIterAtMinBin > 1`, and otherwise runs no pass; the application
-runs one pass at the minimum bin. Its coarse-to-fine bin rules are otherwise py4DSTEM's; the application's level
-by level driver (progress, cancellation, memory budget) is not part of the kit.
+runs one pass at the minimum bin. Its coarse-to-fine bin rules are otherwise py4DSTEM's.
+
+### One bin per call, continuing, Float32
+
+- `reconstruct(continuing:)` is py4DSTEM's `reset=False`: the schedule of `options` runs again from the aligned stack, masks,
+  accumulated shifts and image of the earlier result, and the errors and bins are added to its own. The mean of the
+  preprocessed stack still scales the error, as `_stack_mean` does. Nil is `reset=True`.
+- `reconstructNextBin(previous:)` runs the next bin of one schedule and returns nil after the last. An app can show the
+  image between two calls. `previous` must have run the first bins of the same schedule (`invalidInput` otherwise). The
+  last result has the bits of `reconstruct` (`binByBinGivesTheSameBits`, all pinned cases, both precisions). `progress`
+  counts the groups of the bin, then its images.
+- Both take a `ParallaxStreamedPreprocessingResult` too, whose stack was prepared in Float32 from a cube on disk. The
+  aligned stack, the masks and the image then stay in Float32, half the memory, as in py4DSTEM; the images are shifted by
+  `ParallaxFourierShifter.shiftedSingle`, while correlations, shifts and sums stay Double.
+- `memoryLimit` counts the two stacks a call makes beside `input` and `previous`.
+- `flatCorrelation`: a group whose mean image is constant has no shift of its own. The kit refuses it (`.refused`, the default);
+  `.zeroShift` gives that group a zero update in the fit of the shifts, as the application does; the fit may still move it with the
+  others. py4DSTEM's `align_images_fourier` returns NaN for it at most image sizes and a shift of rounding noise at the others. Constant means a root mean square variation of at most 1e-12
+  of the mean in Double and 1e-5 in Float32, above the rounding the Fourier shifts leave (contrast that counting noise would
+  hide below 1e10 counts per pixel). Before, only a correlation with exactly equal values was refused; at
+  lengths vDSP's DFT does not take (49, 100, 131, 165; seen on Linux) a constant image left rounding noise, and its peak was taken as a
+  shift of many pixels.
+- The images are shifted on several cores at once, on every core as long as the finished images that wait take 256 MB or less (Double
+  images of about 1450 x 1450 on eight cores). The sums run in one order, so the bits do not depend on the number of cores, and
+  they are those of the version that shifted one image after the other.
 
 ### Pins and measured gaps
 
@@ -99,7 +122,7 @@ linear in the pixel offset, so correlation maxima are unique and float32 cannot 
 as the other pin scripts. The pinned py4DSTEM `reconstruct` ends each bin with `float(<one-element array>)`, which NumPy
 2.5.0 (the pinned venv) refuses; the script makes `np.atleast_1d` return its 0-d input for the duration of the call,
 which changes no arithmetic. Bright-field disks are small (16 detector pixels, 2.4 px or 2.2 px radius): NumPy's
-`argsort` is a stable insertion sort only up to 16 elements, and the script asserts for every bin that the default
+`argsort` is a stable insertion sort only up to 16 elements (on x86 with AVX2 not even there; `continue_pins.py` says what to set), and the script asserts for every bin that the default
 `argsort` of the group radii equals a stable sort. With more than 16 groups per bin and equal radii the order, and so
 the running reference, can differ from the kit's (lexicographic); with `runningAverage: false` the order never matters.
 
@@ -125,6 +148,21 @@ each pass reduces the offset by about 0.37 (a damped iteration, as in the source
 lose their Nyquist component in the first fractional shift (the effect noted above), which the pinned cases show too.
 `endToEndEqualsChainedSteps` checks that `process` equals the chained single steps exactly (stack, shifts, image,
 errors, limits, upsampled image and probe offsets, with and without position correction and without the subpixel stage).
+
+`tools/parallax/continue_pins.py` runs two py4DSTEM calls on the first case, the second (bins 2 and 1, centred, Bernstein (2, 1))
+going on from the first (one pass at bin 1), and writes `continue.json`; it also asserts that `reset=True` equals a fresh start.
+Its second case has 13 images of 49 x 49 padded pixels, enough to be split over the cores, made from integers so that the Swift test repeats them
+exactly. The image is rolled by (3, -2) pixels between the calls, and the second call centres the shifts by a roll of (-3, 2).
+The Float32 calls are held to the same cases and the same tolerances as the Double ones, but for the pixels of the second case, 1e-5: at lengths
+vDSP's DFT does not take, 49 here, the rounding of `shiftedSingle` adds up, by 2e-7 (49) to 5e-7 (165) of the image with every bin. At 48, 64 and 128 it hardly grows. Largest gaps on Linux:
+
+| Call | Shifts (px) | Image | Mask | Errors |
+|---|---|---|---|---|
+| Double, continued | 2.7e-7 | 2.1e-7 | 2.5e-7 | 2.8e-8 |
+| Float32, continued | 4.2e-7 | 4.4e-7 | 9.5e-7 | 9.6e-8 |
+| Float32, the five cases | 1.3e-6 | 8.5e-7 | 7.8e-7 | 1.4e-7 |
+| Double, rolled | 1.3e-7 | 5.8e-7 | 7.2e-7 | 3.6e-8 |
+| Float32, rolled | 2.5e-7 | 2.4e-6 | 1.3e-6 | 4.0e-8 |
 
 ### Additions of 0.6.0
 
@@ -180,8 +218,7 @@ compares the new code within 1e-12 of `max(1, max|expected|)`; the measured gap 
 ### Not provided
 
 Initial aberration shifts (`Parallax.preprocess` with polar parameters) and the normalisation orders above 0 and the
-real-space mask of `preprocess` (only the constant-order path of `ParallaxPreprocessing`); `aligned_bf_image_guess`;
-continuing or resetting a previous reconstruction (`reset`, the warning, `error_iterations` across calls); batching
+real-space mask of `preprocess` (only the constant-order path of `ParallaxPreprocessing`); `aligned_bf_image_guess`; batching
 (`max_batch_size`), GPU and plotting; `virtual_detector_mask`, `integer_pixel_rolling_alignment` and the Fourier
 upsampling of `subpixel_alignment`; and cross-correlation upsampling factors outside 3...64. The `lstsq` cut for a
 rank-deficient basis is a Gram-Schmidt cut at `count * Float.ulpOfOne` of the largest column norm, not NumPy's SVD
