@@ -10,7 +10,16 @@ public enum ParallaxEmptyScheduleBehavior: Sendable {
     case singlePassAtMinimumBin
 }
 
-/// Options of ``ParallaxReconstruction/reconstruct(_:options:memoryLimit:isCancelled:progress:)``, named and defaulted as in py4DSTEM's
+/// What to do when the mean image of a group or the reference is constant up to rounding, so that no translation can be told from another.
+/// py4DSTEM gets NaN there at most image sizes, a shift of rounding noise at the others.
+public enum ParallaxFlatCorrelationBehavior: Sendable {
+    /// Throws `ParallaxAlignmentError.degenerateCorrelation`.
+    case refused
+    /// The source application: the group contributes a zero update to the fit of the shifts, which may still move it with the others.
+    case zeroShift
+}
+
+/// Options of ``ParallaxReconstruction/reconstruct(_:options:continuing:memoryLimit:isCancelled:progress:)-(ParallaxPreprocessingResult,_,_,_,_,_)``, named and defaulted as in py4DSTEM's
 /// `Parallax.reconstruct`.
 public struct ParallaxReconstructionOptions: Sendable {
     /// Largest alignment bin; `nil` uses the bright-field diameter in detector pixels. Larger values are clipped to it.
@@ -33,11 +42,13 @@ public struct ParallaxReconstructionOptions: Sendable {
     public var runningAverage = true
     /// Empty-schedule behaviour; py4DSTEM's by default.
     public var emptySchedule = ParallaxEmptyScheduleBehavior.py4DSTEM
+    /// What a group without an identifiable shift does; refused by default.
+    public var flatCorrelation = ParallaxFlatCorrelationBehavior.refused
     /// Creates py4DSTEM's defaults.
     public init() {}
 }
 
-/// Products of ``ParallaxReconstruction/reconstruct(_:options:memoryLimit:isCancelled:progress:)``.
+/// Products of ``ParallaxReconstruction/reconstruct(_:options:continuing:memoryLimit:isCancelled:progress:)-(ParallaxPreprocessingResult,_,_,_,_,_)``.
 public struct ParallaxReconstructionResult: Sendable {
     /// Padded image rows.
     public let rows: Int
@@ -54,9 +65,9 @@ public struct ParallaxReconstructionResult: Sendable {
     public let image: [Double]
     /// Mean of the shifted masks (py4DSTEM `_recon_mask`).
     public let mask: [Double]
-    /// Normalized error after each alignment bin (py4DSTEM `error_iterations`).
+    /// Normalized error after each alignment bin (py4DSTEM `error_iterations`), those of a continued result first.
     public let errors: [Double]
-    /// The bin schedule that was run.
+    /// The bins that were run, one for each error.
     public let binValues: [Double]
 }
 
@@ -71,7 +82,7 @@ public enum ParallaxReconstruction: Sendable {
     /// The bin schedule `reconstruct` would run for these detector pixels.
     public static func binSchedule(detectorIndices: [[Int]],
         options: ParallaxReconstructionOptions = .init()) throws -> [Double] {
-        let index = -(1 << 30)...(1 << 30)          // squares and differences of indices stay within Int
+        let index = -(1 << 29)...(1 << 29)          // the squares of an offset from the median, at most 2^30, add up within Int
         guard !detectorIndices.isEmpty,
               detectorIndices.allSatisfy({ $0.count == 2 && index.contains($0[0]) && index.contains($0[1]) }),
               options.numIterAtMinBin <= 1 << 20,
@@ -98,152 +109,133 @@ public enum ParallaxReconstruction: Sendable {
         return bins
     }
 
-    /// Aligns the preprocessed stack, starting from `Parallax.preprocess` with no initial aberrations.
+    /// Aligns the preprocessed stack, starting from `Parallax.preprocess` with no initial aberrations, or goes on from `previous`.
     ///
-    /// Input and output are Double; py4DSTEM runs float32. Subset order within equal radius is lexicographic
-    /// (a stable sort). Continuing a previous reconstruction is not provided: call this once on the preprocessing result.
+    /// Input and output are Double; py4DSTEM runs float32. Subset order within equal radius is lexicographic (a stable sort). The
+    /// images are shifted on every core, on fewer where the finished images waiting would pass 256 MB; the bits are the same on any number.
+    ///
+    /// With `previous`, a result for the same `input`, this is py4DSTEM's `reset=False`: the whole schedule of `options` runs again
+    /// from the aligned stack, masks, shifts and image of `previous`, and the errors and bins are added to its own. Nil starts afresh
+    /// (`reset=True`). ``reconstructNextBin(_:options:previous:memoryLimit:isCancelled:progress:)-(ParallaxPreprocessingResult,_,_,_,_,_)`` runs one schedule a bin at a time.
     ///
     /// `isCancelled` is polled at every group and image step and throws `CancellationError` when it returns true;
     /// `progress` receives `(completed, total)` after each alignment bin (one iteration of the coarse-to-fine schedule).
     ///
-    /// The aligned images and their masks, two Doubles for each padded pixel of each image beside `input`, may take `memoryLimit`
-    /// bytes; without one nothing is refused. More throws `stackTooLarge`.
+    /// The aligned images and their masks, two Doubles for each padded pixel of each image beside `input` and `previous`, may take
+    /// `memoryLimit` bytes; without one nothing is refused. More throws `stackTooLarge`. The work space comes on top: up to 256 MB of finished
+    /// images (at least one image with its mask) and the Fourier transforms of one image for each core.
     public static func reconstruct(_ input: ParallaxPreprocessingResult,
-        options: ParallaxReconstructionOptions = .init(), memoryLimit: Int = .max,
-        isCancelled: (() -> Bool)? = nil,
+        options: ParallaxReconstructionOptions = .init(), continuing previous: ParallaxReconstructionResult? = nil,
+        memoryLimit: Int = .max, isCancelled: (() -> Bool)? = nil,
         progress: ((_ completed: Int, _ total: Int) -> Void)? = nil) throws -> ParallaxReconstructionResult {
-        let rows = input.rows, columns = input.columns, count = rows * columns
-        let n = input.stack.count
-        guard rows >= 3, columns >= 3, n >= 1, input.detectorIndices.count == n,
-              input.reciprocalVectors.count == n, input.paddedWindow.count == count,
-              input.stack.allSatisfy({ $0.count == count }),
-              (3...64).contains(options.crossCorrelationUpsampleFactor),
-              options.regularizerMatrixSize.rows >= 0, options.regularizerMatrixSize.columns >= 0,
-              options.regularizerMatrixSize.rows <= 8, options.regularizerMatrixSize.columns <= 8
-        else { throw ParallaxError.invalidInput }
-        let made = 2 * n * count * MemoryLayout<Double>.stride   // `input.stack` holds half of it, so the product fits an `Int`
-        guard made <= memoryLimit else { throw ParallaxError.stackTooLarge(bytes: made, limit: memoryLimit) }
-        guard input.stack.allSatisfy({ $0.allSatisfy(\.isFinite) }), input.paddedWindow.allSatisfy(\.isFinite)
-        else { throw ParallaxError.nonfiniteValues }
-        let bins = try binSchedule(detectorIndices: input.detectorIndices, options: options)
+        let bins = try checkedSchedule(input, options: options, previous: previous, memoryLimit: memoryLimit)
+        var state = try start(input, options: options, previous: previous)
+        try run(&state, bins: bins, isCancelled: isCancelled, progress: progress)
+        return ParallaxReconstructionResult(state)
+    }
 
-        let stackMean = input.stack.reduce(0.0) { $0 + $1.reduce(0, +) } / Double(n * count)
-        let maskSum = input.window.reduce(0, +) * Double(n)
-        guard stackMean.isFinite, stackMean != 0, maskSum.isFinite, maskSum > 0 else { throw ParallaxError.degenerateData }
-
-        let basis = try shiftBasis(input, options: options)
-        let fft = FFT2D(rows: rows, columns: columns)
-        var stack = input.stack
-        var masks = [[Double]](repeating: input.paddedWindow, count: n)
-        var shifts = [ParallaxShift](repeating: ParallaxShift(row: 0, column: 0), count: n)
-        var (image, reconMask) = estimate(stack: stack, masks: masks, stackMean: stackMean)
-        var errors: [Double] = []
-
-        let indices = input.detectorIndices
-        let medianRow = median(indices.map { Double($0[0]) }), medianColumn = median(indices.map { Double($0[1]) })
-        let binShift = options.centeredAlignmentBins ? 0.0 : 0.5
-
-        for (binIndex, bin) in bins.enumerated() {
-            try parallaxCheckCancelled(isCancelled)
-            var reference = try ParallaxAlignment.spectrum(image, fft: fft)
-            var members: [GroupKey: [Int]] = [:]
-            for (i, index) in indices.enumerated() {
-                let key = GroupKey(row: Int(((Double(index[0]) - medianRow) / bin + binShift).rounded(.toNearestOrEven)),
-                                   column: Int(((Double(index[1]) - medianColumn) / bin + binShift).rounded(.toNearestOrEven)))
-                members[key, default: []].append(i)
-            }
-            let ordered = members.keys.sorted {
-                let a = $0.row * $0.row + $0.column * $0.column, b = $1.row * $1.row + $1.column * $1.column
-                if a != b { return a < b }
-                return ($0.row, $0.column) < ($1.row, $1.column)
-            }
-            var update = [ParallaxShift](repeating: ParallaxShift(row: 0, column: 0), count: n)
-            for (step, key) in ordered.enumerated() {
-                try parallaxCheckCancelled(isCancelled)
-                let subset = members[key]!
-                var mean = [Double](repeating: 0, count: count)
-                for i in subset { for p in 0..<count { mean[p] += stack[i][p] } }
-                for p in 0..<count { mean[p] /= Double(subset.count) }
-                var moving = try ParallaxAlignment.spectrum(mean, fft: fft)
-                let shift = try ParallaxAlignment.estimate(reference: reference, moving: moving, fft: fft,
-                    upsampleFactor: options.crossCorrelationUpsampleFactor)
-                for i in subset { update[i] = shift }
-                if options.runningAverage {
-                    ParallaxAlignment.apply(shift, to: &moving, rows: rows, columns: columns)
-                    let weight = Double(step + 1), previous = Double(step)
-                    for p in 0..<count {
-                        reference.real[p] = reference.real[p] * previous / weight + moving.real[p] / weight
-                        reference.imaginary[p] = reference.imaginary[p] * previous / weight + moving.imaginary[p] / weight
-                    }
-                }
-            }
-
-            // Constrain the update to the shift basis.
-            let target = [shifts.indices.map { shifts[$0].row + update[$0].row }, shifts.indices.map { shifts[$0].column + update[$0].column }]
-            let fitted = target.map { project($0, onto: basis) }
-            for i in 0..<n {
-                update[i] = ParallaxShift(row: fitted[0][i] - shifts[i].row, column: fitted[1][i] - shifts[i].column)
-            }
-            guard update.allSatisfy({ $0.row.isFinite && $0.column.isFinite }) else { throw ParallaxError.nonfiniteValues }
-
-            for i in 0..<n {
-                try parallaxCheckCancelled(isCancelled)
-                var spectrum = try ParallaxAlignment.spectrum(stack[i], fft: fft)
-                ParallaxAlignment.apply(update[i], to: &spectrum, rows: rows, columns: columns)
-                stack[i] = try ParallaxAlignment.inverse(spectrum, fft: fft)
-                var maskSpectrum = try ParallaxAlignment.spectrum(masks[i], fft: fft)
-                ParallaxAlignment.apply(update[i], to: &maskSpectrum, rows: rows, columns: columns)
-                masks[i] = try ParallaxAlignment.inverse(maskSpectrum, fft: fft)
-                shifts[i] = ParallaxShift(row: shifts[i].row + update[i].row, column: shifts[i].column + update[i].column)
-            }
-
-            // Centre the shifts by an integer roll.
-            guard let rowRoll = checkedInt(median(shifts.map(\.row)).rounded(.toNearestOrEven)),
-                  let columnRoll = checkedInt(median(shifts.map(\.column)).rounded(.toNearestOrEven)) else {
-                throw ParallaxError.nonfiniteValues
-            }
-            shifts = shifts.map { ParallaxShift(row: $0.row - Double(rowRoll), column: $0.column - Double(columnRoll)) }
-            if rowRoll != 0 || columnRoll != 0 {
-                for i in 0..<n {
-                    stack[i] = roll(stack[i], rows: rows, columns: columns, rowOffset: rowRoll, columnOffset: columnRoll)
-                    masks[i] = roll(masks[i], rows: rows, columns: columns, rowOffset: rowRoll, columnOffset: columnRoll)
-                }
-            }
-
-            (image, reconMask) = estimate(stack: stack, masks: masks, stackMean: stackMean)
-            var error = 0.0
-            for i in 0..<n { for p in 0..<count { error += abs(stack[i][p] - image[p]) * masks[i][p] } }
-            error = error / maskSum / stackMean
-            guard error.isFinite, image.allSatisfy(\.isFinite) else { throw ParallaxError.nonfiniteValues }
-            errors.append(error)
-            progress?(binIndex + 1, bins.count)
-        }
-        return ParallaxReconstructionResult(rows: rows, columns: columns, alignedStack: stack, stackMask: masks,
-            shifts: shifts, image: image, mask: reconMask, errors: errors, binValues: bins)
+    /// Runs the next bin of the schedule and returns the result so far, or nil when `previous` has been through all of it. The first call
+    /// returns nil when the schedule is empty, as with `numIterAtMinBin` 1 or less where the largest bin does not exceed the smallest;
+    /// `emptySchedule` says what to do then.
+    ///
+    /// Start with `previous: nil` and hand each result to the next call: after the last bin the result has the bits
+    /// ``reconstruct(_:options:continuing:memoryLimit:isCancelled:progress:)-(ParallaxPreprocessingResult,_,_,_,_,_)`` returns for the same `input` and `options`. Between two calls
+    /// the image can be shown, and a call that is cancelled or fails leaves `previous` as it was.
+    ///
+    /// ```swift
+    /// var result: ParallaxReconstructionResult?
+    /// while let next = try ParallaxReconstruction.reconstructNextBin(prepared, options: options, previous: result) {
+    ///     result = next
+    /// }
+    /// ```
+    ///
+    /// `previous` must have run the first bins of this very schedule, else `ParallaxError.invalidInput`. `isCancelled` and
+    /// `memoryLimit` are those of `reconstruct`. `progress` receives `(completed, total)` within the bin: over the groups that are
+    /// correlated, then the images that are shifted.
+    public static func reconstructNextBin(_ input: ParallaxPreprocessingResult,
+        options: ParallaxReconstructionOptions = .init(), previous: ParallaxReconstructionResult?,
+        memoryLimit: Int = .max, isCancelled: (() -> Bool)? = nil,
+        progress: ((_ completed: Int, _ total: Int) -> Void)? = nil) throws -> ParallaxReconstructionResult? {
+        let bins = try checkedSchedule(input, options: options, previous: previous, memoryLimit: memoryLimit)
+        guard let bin = try nextBin(bins, after: previous?.binValues) else { return nil }
+        var state = try start(input, options: options, previous: previous)
+        try state.align(bin: bin, isCancelled: isCancelled, step: progress)
+        return ParallaxReconstructionResult(state)
     }
 
     // MARK: - private
 
-    private struct GroupKey: Hashable { let row: Int; let column: Int }
-
-    /// `(stackMean * (1 - clip(mask)) + mean(stack * masks)) / (mask + 1 - clip(mask))`, with `mask = mean(masks)`.
-    private static func estimate(stack: [[Double]], masks: [[Double]], stackMean: Double) -> ([Double], [Double]) {
-        let n = Double(stack.count), count = stack[0].count
-        var mask = [Double](repeating: 0, count: count), weighted = mask
-        for i in stack.indices { for p in 0..<count { mask[p] += masks[i][p]; weighted[p] += stack[i][p] * masks[i][p] } }
-        var image = mask
-        for p in 0..<count {
-            mask[p] /= n
-            let inverse = 1 - min(max(mask[p], 0), 1)
-            image[p] = (stackMean * inverse + weighted[p] / n) / (mask[p] + inverse)
+    /// The schedule, after the checks that need no arithmetic on the images.
+    private static func checkedSchedule(_ input: ParallaxPreprocessingResult, options: ParallaxReconstructionOptions,
+                                        previous: ParallaxReconstructionResult?, memoryLimit: Int) throws -> [Double] {
+        let n = input.stack.count, count = input.rows * input.columns
+        guard input.stack.allSatisfy({ $0.count == count }), input.paddedWindow.count == count else { throw ParallaxError.invalidInput }
+        if let previous {
+            guard previous.rows == input.rows, previous.columns == input.columns, previous.alignedStack.count == n,
+                  previous.stackMask.count == n, previous.shifts.count == n else { throw ParallaxError.invalidInput }
         }
-        return (image, mask)
+        return try checkedSchedule(images: n, rows: input.rows, columns: input.columns, detectorIndices: input.detectorIndices,
+            reciprocalVectors: input.reciprocalVectors, options: options, bytesPerValue: MemoryLayout<Double>.stride, memoryLimit: memoryLimit)
+    }
+
+    /// The state before the first bin, or the one `previous` was left in.
+    private static func start(_ input: ParallaxPreprocessingResult, options: ParallaxReconstructionOptions,
+                              previous: ParallaxReconstructionResult?) throws -> ParallaxBinAlignment<ParallaxDoubleStack> {
+        guard input.stack.allSatisfy({ $0.allSatisfy(\.isFinite) }), input.paddedWindow.allSatisfy(\.isFinite)
+        else { throw ParallaxError.nonfiniteValues }
+        let n = input.stack.count, count = input.rows * input.columns
+        let stackMean = input.stack.reduce(0.0) { $0 + $1.reduce(0, +) } / Double(n * count)
+        let maskSum = input.window.reduce(0, +) * Double(n)
+        let stack = ParallaxDoubleStack(previous?.alignedStack ?? input.stack)
+        let masks = previous.map { ParallaxDoubleStack($0.stackMask) } ?? .init(repeating: input.paddedWindow, count: n)
+        return try state(rows: input.rows, columns: input.columns, detectorIndices: input.detectorIndices, reciprocalVectors: input.reciprocalVectors,
+            options: options, stackMean: stackMean, maskSum: maskSum, stack: stack, masks: masks,
+            previous: previous.map { ($0.shifts, $0.image, $0.mask, $0.errors, $0.binValues) })
+    }
+
+    /// The checks both precisions share, then the schedule.
+    static func checkedSchedule(images n: Int, rows: Int, columns: Int, detectorIndices: [[Int]], reciprocalVectors: [ParallaxShift],
+                                options: ParallaxReconstructionOptions, bytesPerValue: Int, memoryLimit: Int) throws -> [Double] {
+        guard rows >= 3, columns >= 3, n >= 1, detectorIndices.count == n, reciprocalVectors.count == n,
+              (3...64).contains(options.crossCorrelationUpsampleFactor),
+              (0...8).contains(options.regularizerMatrixSize.rows), (0...8).contains(options.regularizerMatrixSize.columns)
+        else { throw ParallaxError.invalidInput }
+        let made = 2 * n * rows * columns * bytesPerValue   // the input's stack holds half of it, so the product fits an `Int`
+        guard made <= memoryLimit else { throw ParallaxError.stackTooLarge(bytes: made, limit: memoryLimit) }
+        return try binSchedule(detectorIndices: detectorIndices, options: options)
+    }
+
+    /// The bin after those already run, nil after the last.
+    static func nextBin(_ bins: [Double], after completed: [Double]?) throws -> Double? {
+        let completed = completed ?? []
+        guard bins.starts(with: completed) else { throw ParallaxError.invalidInput }
+        return completed.count < bins.count ? bins[completed.count] : nil
+    }
+
+    static func state<Stack: ParallaxImageStack>(rows: Int, columns: Int, detectorIndices: [[Int]], reciprocalVectors: [ParallaxShift],
+        options: ParallaxReconstructionOptions, stackMean: Double, maskSum: Double, stack: Stack, masks: Stack,
+        previous: (shifts: [ParallaxShift], image: [Stack.Element], mask: [Stack.Element], errors: [Double], bins: [Double])?
+    ) throws -> ParallaxBinAlignment<Stack> {
+        guard stackMean.isFinite, stackMean != 0, maskSum.isFinite, maskSum > 0 else { throw ParallaxError.degenerateData }
+        let basis = try shiftBasis(reciprocalVectors, options: options)
+        let shifts = previous?.shifts ?? [ParallaxShift](repeating: ParallaxShift(row: 0, column: 0), count: stack.count)
+        let (image, mask) = previous.map { ($0.image, $0.mask) }
+            ?? ParallaxBinAlignment.estimate(stack: stack, masks: masks, count: rows * columns, stackMean: stackMean)
+        return ParallaxBinAlignment(rows: rows, columns: columns, detectorIndices: detectorIndices, basis: basis, options: options,
+            stackMean: stackMean, maskSum: maskSum, shifter: try ParallaxFourierShifter(rows: rows, columns: columns),
+            stack: stack, masks: masks, shifts: shifts, image: image, mask: mask, errors: previous?.errors ?? [], bins: previous?.bins ?? [])
+    }
+
+    static func run<Stack: ParallaxImageStack>(_ state: inout ParallaxBinAlignment<Stack>, bins: [Double], isCancelled: (() -> Bool)?,
+                                               progress: ((_ completed: Int, _ total: Int) -> Void)?) throws {
+        for (index, bin) in bins.enumerated() {
+            try state.align(bin: bin, isCancelled: isCancelled)
+            progress?(index + 1, bins.count)
+        }
     }
 
     /// Columns of the shift basis: the reciprocal vectors, or the Bernstein tensor basis on `[0, 1]^2`.
-    private static func shiftBasis(_ input: ParallaxPreprocessingResult,
-        options: ParallaxReconstructionOptions) throws -> [[Double]] {
-        let vectors = input.reciprocalVectors
+    private static func shiftBasis(_ vectors: [ParallaxShift], options: ParallaxReconstructionOptions) throws -> [[Double]] {
         guard vectors.allSatisfy({ $0.row.isFinite && $0.column.isFinite }) else { throw ParallaxError.nonfiniteValues }
         guard options.regularizeShifts else { return [vectors.map(\.row), vectors.map(\.column)] }
         let maximum = vectors.map { hypot($0.row, $0.column) }.max() ?? 0
@@ -262,45 +254,12 @@ public enum ParallaxReconstruction: Sendable {
         }
         return columns
     }
+}
 
-    /// Least-squares fit `basis * lstsq(basis, y)`: the orthogonal projection of `y` onto the column space.
-    /// Columns whose residual after Gram-Schmidt is below `rows * eps(Float)` of the largest column norm are dropped,
-    /// like NumPy's `rcond=None` cut for rank-deficient bases (the projection does not depend on the null space).
-    private static func project(_ y: [Double], onto basis: [[Double]]) -> [Double] {
-        let scale = basis.map { sqrt($0.reduce(0) { $0 + $1 * $1 }) }.max() ?? 0
-        let cut = Double(y.count) * Double(Float.ulpOfOne) * scale
-        var orthonormal: [[Double]] = []
-        for column in basis {
-            var w = column
-            for _ in 0..<2 {
-                for q in orthonormal {
-                    let dot = zip(w, q).reduce(0) { $0 + $1.0 * $1.1 }
-                    for p in w.indices { w[p] -= dot * q[p] }
-                }
-            }
-            let norm = sqrt(w.reduce(0) { $0 + $1 * $1 })
-            if norm > cut { orthonormal.append(w.map { $0 / norm }) }
-        }
-        var fit = [Double](repeating: 0, count: y.count)
-        for q in orthonormal {
-            let dot = zip(y, q).reduce(0) { $0 + $1.0 * $1.1 }
-            for p in fit.indices { fit[p] += dot * q[p] }
-        }
-        return fit
-    }
-
-    private static func median(_ values: [Double]) -> Double { NumPyMedian.median(of: values) ?? .nan }
-
-    /// `np.roll(image, (-rowOffset, -columnOffset), axis=(0, 1))`.
-    private static func roll(_ image: [Double], rows: Int, columns: Int, rowOffset: Int, columnOffset: Int) -> [Double] {
-        var out = image
-        for r in 0..<rows {
-            let sourceRow = ((r + rowOffset) % rows + rows) % rows
-            for c in 0..<columns {
-                out[r * columns + c] = image[sourceRow * columns + ((c + columnOffset) % columns + columns) % columns]
-            }
-        }
-        return out
+extension ParallaxReconstructionResult {
+    init(_ state: ParallaxBinAlignment<ParallaxDoubleStack>) {
+        self.init(rows: state.rows, columns: state.columns, alignedStack: state.stack.images, stackMask: state.masks.images,
+                  shifts: state.shifts, image: state.image, mask: state.mask, errors: state.errors, binValues: state.bins)
     }
 }
 
@@ -362,7 +321,7 @@ public struct ParallaxProcessingResult: Sendable {
 
 extension ParallaxReconstruction {
     /// Runs ``ParallaxPreprocessing/prepare(_:shape:reciprocalSampling:energyEV:threshold:edgeBlend:paddingRows:paddingColumns:detectorMask:retention:memoryLimit:)``,
-    /// ``reconstruct(_:options:memoryLimit:isCancelled:progress:)`` and, if requested, the kernel-density upsampling with its position correction,
+    /// ``reconstruct(_:options:continuing:memoryLimit:isCancelled:progress:)-(ParallaxPreprocessingResult,_,_,_,_,_)`` and, if requested, the kernel-density upsampling with its position correction,
     /// chaining the individual public steps unchanged. `reciprocalSampling` is inverse angstroms per detector pixel and
     /// `scanSampling` angstroms per scan pixel; the upsampling limits use the row components as py4DSTEM does.
     /// Aberration fitting and correction and depth sectioning stay separate calls on the returned result.

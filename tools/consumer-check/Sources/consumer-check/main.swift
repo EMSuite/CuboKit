@@ -680,6 +680,13 @@ nonisolated(unsafe) var reconstructProgress: [[Int]] = []
 let reconstruction = try ParallaxReconstruction.reconstruct(prepared, isCancelled: { false }, progress: { reconstructProgress.append([$0, $1]) })
 check("ParallaxReconstruction.reconstruct with progress per bin",
       !reconstructProgress.isEmpty && reconstructProgress.last == [reconstruction.binValues.count, reconstruction.binValues.count])
+var lastBin: ParallaxReconstructionResult?
+while let next = try ParallaxReconstruction.reconstructNextBin(prepared, previous: lastBin) { lastBin = next }
+check("ParallaxReconstruction.reconstructNextBin gives the bits of the whole schedule",
+      lastBin?.image == reconstruction.image && lastBin?.errors == reconstruction.errors)
+let continuedRun = try ParallaxReconstruction.reconstruct(prepared, continuing: reconstruction)
+check("ParallaxReconstruction.reconstruct(continuing:) adds to the errors",
+      continuedRun.errors.count == 2 * reconstruction.errors.count && Array(continuedRun.errors.prefix(reconstruction.errors.count)) == reconstruction.errors)
 check("ParallaxReconstruction.reconstruct and process: a cancelled call throws CancellationError", {
     do { _ = try ParallaxReconstruction.reconstruct(prepared, isCancelled: { true }); return false } catch is CancellationError {} catch { return false }
     do {
@@ -730,6 +737,12 @@ do {
                                                           threshold: 0.5, edgeBlend: 2, paddingRows: 4, paddingColumns: 4, maximumStackBytes: 1 << 30)
     check("ParallaxPreprocessing.prepare(source:) streamed", streamed.brightFieldCount > 0 && streamed.stack.count == streamed.brightFieldCount * streamed.rows * streamed.columns
           && streamed.detectorMask.count == 64)
+    var flatOptions = ParallaxReconstructionOptions()
+    flatOptions.flatCorrelation = .zeroShift
+    let onFloats = try ParallaxReconstruction.reconstruct(streamed, options: flatOptions)
+    let again = try ParallaxReconstruction.reconstruct(streamed, options: flatOptions, continuing: onFloats)
+    check("ParallaxReconstruction on a Float32 stack, continued",
+          onFloats.alignedStack.count == streamed.stack.count && again.binValues == onFloats.binValues + onFloats.binValues)
     do { _ = try await ParallaxPreprocessing.prepare(source: source, reciprocalSampling: ParallaxShift(row: 0.1, column: 0.1), energyEV: 200_000,
                                                     maximumStackBytes: 8); check("ParallaxError.stackTooLarge", false) }
     catch { if case ParallaxError.stackTooLarge = error { check("ParallaxError.stackTooLarge", true) } else { check("ParallaxError.stackTooLarge", false) } }

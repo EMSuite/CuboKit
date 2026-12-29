@@ -86,39 +86,40 @@ CASES = [
     ('explicit-bins-nonsquare', (6, 9), (8, 9), (3.5, 4.0), 2.2, [[.8, -.25], [.3, 1.05]], (4, 6), .08, {}, dict(alignment_bin_values=[3, 2, 1], cross_correlation_upsample_factor=16, regularize_shifts=True), False),
     ('capped-single-pass', (8, 8), (8, 8), (3.5, 3.5), 2.4, [[1.1, .3], [-.15, .9]], (4, 4), .08, {}, dict(max_alignment_bin=2, num_iter_at_min_bin=1, cross_correlation_upsample_factor=4), False),
 ]
-out_cases = []
-for name, scan, det, centre, radius, matrix, padding, q, pkw, rkw, full in CASES:
-    cube = make_cube(scan, det, centre, radius, np.array(matrix), seed=int(rng.integers(1 << 30)))
-    p = new(cube, padding, q).preprocess(threshold_intensity=.5, edge_blend=2., plot_average_bf=False, **pkw)
-    bins = schedule(p, rkw)
-    check_ties(p, bins, rkw.get('centered_alignment_bins', False))
-    reconstruct(p, **rkw)
-    assert len(p.error_iterations) == len(bins), (len(p.error_iterations), len(bins))
-    st = np.asarray(p._stack_BF_shifted)
-    case = dict(name=name, scan=list(scan), detector=list(det), padding=list(padding), reciprocalSampling=q, threshold=.5, edgeBlend=2.,
-                cube=[round(float(v), 4) for v in cube.ravel()], options={k: (list(v) if isinstance(v, tuple) else v) for k, v in rkw.items()},
-                bins=[float(b) for b in bins], nImages=int(st.shape[0]), indices=np.asarray(p._xy_inds).ravel().tolist(),
-                shifts=sig(p._xy_shifts), image=sig(p._recon_BF), mask=sig(p._recon_mask), errors=[float(e) for e in p.error_iterations],
-                stackNorms=[float(np.linalg.norm(s.astype(np.float64))) for s in st], maskSum=float(np.asarray(p._stack_mask, np.float64).sum()),
-                stack=sig(st) if full else None)
-    out_cases.append(case)
-    print(name, 'images', st.shape[0], 'bins', bins.tolist(), 'max |shift|', float(np.abs(p._xy_shifts).max()), 'errors', [round(e, 5) for e in p.error_iterations])
+if __name__ == '__main__':
+    out_cases = []
+    for name, scan, det, centre, radius, matrix, padding, q, pkw, rkw, full in CASES:
+        cube = make_cube(scan, det, centre, radius, np.array(matrix), seed=int(rng.integers(1 << 30)))
+        p = new(cube, padding, q).preprocess(threshold_intensity=.5, edge_blend=2., plot_average_bf=False, **pkw)
+        bins = schedule(p, rkw)
+        check_ties(p, bins, rkw.get('centered_alignment_bins', False))
+        reconstruct(p, **rkw)
+        assert len(p.error_iterations) == len(bins), (len(p.error_iterations), len(bins))
+        st = np.asarray(p._stack_BF_shifted)
+        case = dict(name=name, scan=list(scan), detector=list(det), padding=list(padding), reciprocalSampling=q, threshold=.5, edgeBlend=2.,
+                    cube=[round(float(v), 4) for v in cube.ravel()], options={k: (list(v) if isinstance(v, tuple) else v) for k, v in rkw.items()},
+                    bins=[float(b) for b in bins], nImages=int(st.shape[0]), indices=np.asarray(p._xy_inds).ravel().tolist(),
+                    shifts=sig(p._xy_shifts), image=sig(p._recon_BF), mask=sig(p._recon_mask), errors=[float(e) for e in p.error_iterations],
+                    stackNorms=[float(np.linalg.norm(s.astype(np.float64))) for s in st], maskSum=float(np.asarray(p._stack_mask, np.float64).sum()),
+                    stack=sig(st) if full else None)
+        out_cases.append(case)
+        print(name, 'images', st.shape[0], 'bins', bins.tolist(), 'max |shift|', float(np.abs(p._xy_shifts).max()), 'errors', [round(e, 5) for e in p.error_iterations])
 
-# End to end through subpixel_alignment: wider Q sampling so the factor heuristic and the limits are in range.
-cube = make_cube((8, 8), (8, 8), (3.5, 3.5), 2.4, np.array([[1.1, .3], [-.15, .9]]), seed=int(rng.integers(1 << 30)))
-e2e = []
-for q, sub in [(.2, dict()), (.2, dict(kde_upsample_factor=2.0, kde_sigma_px=.3, position_correction_num_iter=2, position_correction_checkerboard_steps=True))]:
-    p = new(cube, (4, 4), q).preprocess(threshold_intensity=.5, edge_blend=2., plot_average_bf=False, apply_realspace_mask_to_stack=True)
-    reconstruct(p)
-    p.subpixel_alignment(plot_upsampled_BF_comparison=False, plot_position_correction_convergence=False, progress_bar=False, **sub)
-    img = np.asarray(p._recon_BF_subpixel_aligned)
-    e2e.append(dict(reciprocalSampling=q, scanSampling=SCAN_PX, subpixel={k: v for k, v in sub.items()}, shifts=sig(p._xy_shifts),
-                    usedFactor=float(p._kde_upsample_factor), bfLimit=float(p._BF_upsample_limit), dfLimit=float(p._DF_upsample_limit),
-                    shape=list(img.shape), image=sig(img),
-                    dr=sig(p._probe_dx) if 'position_correction_num_iter' in sub else None,
-                    dc=sig(p._probe_dy) if 'position_correction_num_iter' in sub else None))
-    print('e2e', q, sub, 'factor', p._kde_upsample_factor, 'limits', p._BF_upsample_limit, p._DF_upsample_limit)
-out = dict(versions=VERSIONS, cases=out_cases, endToEnd=dict(cube=[round(float(v), 4) for v in cube.ravel()], scan=[8, 8], detector=[8, 8], padding=[4, 4], cases=e2e))
-dest = ROOT / 'Tests/CuboParallaxTests/Fixtures/reconstruct.json'
-dest.write_text(json.dumps(out, separators=(',', ':')) + '\n')
-print(dest, dest.stat().st_size)
+    # End to end through subpixel_alignment: wider Q sampling so the factor heuristic and the limits are in range.
+    cube = make_cube((8, 8), (8, 8), (3.5, 3.5), 2.4, np.array([[1.1, .3], [-.15, .9]]), seed=int(rng.integers(1 << 30)))
+    e2e = []
+    for q, sub in [(.2, dict()), (.2, dict(kde_upsample_factor=2.0, kde_sigma_px=.3, position_correction_num_iter=2, position_correction_checkerboard_steps=True))]:
+        p = new(cube, (4, 4), q).preprocess(threshold_intensity=.5, edge_blend=2., plot_average_bf=False, apply_realspace_mask_to_stack=True)
+        reconstruct(p)
+        p.subpixel_alignment(plot_upsampled_BF_comparison=False, plot_position_correction_convergence=False, progress_bar=False, **sub)
+        img = np.asarray(p._recon_BF_subpixel_aligned)
+        e2e.append(dict(reciprocalSampling=q, scanSampling=SCAN_PX, subpixel={k: v for k, v in sub.items()}, shifts=sig(p._xy_shifts),
+                        usedFactor=float(p._kde_upsample_factor), bfLimit=float(p._BF_upsample_limit), dfLimit=float(p._DF_upsample_limit),
+                        shape=list(img.shape), image=sig(img),
+                        dr=sig(p._probe_dx) if 'position_correction_num_iter' in sub else None,
+                        dc=sig(p._probe_dy) if 'position_correction_num_iter' in sub else None))
+        print('e2e', q, sub, 'factor', p._kde_upsample_factor, 'limits', p._BF_upsample_limit, p._DF_upsample_limit)
+    out = dict(versions=VERSIONS, cases=out_cases, endToEnd=dict(cube=[round(float(v), 4) for v in cube.ravel()], scan=[8, 8], detector=[8, 8], padding=[4, 4], cases=e2e))
+    dest = ROOT / 'Tests/CuboParallaxTests/Fixtures/reconstruct.json'
+    dest.write_text(json.dumps(out, separators=(',', ':')) + '\n')
+    print(dest, dest.stat().st_size)
