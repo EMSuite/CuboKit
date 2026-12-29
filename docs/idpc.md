@@ -12,7 +12,8 @@ Each field component is mean-subtracted before padding. The zero-padded solve
 centers the field in the enlarged domain using floor offsets, crops to the original
 scan, and subtracts the cropped phase mean. Opposite edges are adjacent for a
 periodic solve. A mirrored solve (below) extends the field to twice the rows and
-columns. Default boundary: padding by 2. Default regularization: 1e-4, and 0 for the mirrored solve. Both choices are public parameters. Fractional padding is unsupported.
+columns. Default boundary: padding by 2. Default regularization: 1e-4, and 0 for the mirrored solve. Both choices are
+public parameters. Fractional padding is unsupported.
 
 Physical calibration accepts scan sampling in Å per pixel and reciprocal sampling
 in Å⁻¹ per detector pixel; the gradient scale is 2π times reciprocal sampling.
@@ -57,10 +58,11 @@ What to know before reading a height from the map:
   the table is 0.49 instead of 1.00.
 - **A slope left in the shifts bends the whole map.** Descan does that. A slope of 0.05 rad a step from edge to edge gives
   a bowl of 3.19 rad instead of 0.44 rad with the defaults (256 x 256).
-- **Taking the slope off costs height.** `CenterOfMassReference.planeFit` removes descan, and with it the part of the
-  phase that is a parabolic dome or a saddle over the whole scan. By the table a blob whose width at half height is a
-  tenth of the scan keeps 98 %, a fifth about 90 %, half of the scan 55 %. A scan alone can't tell the two apart. An
-  origin measured apart from the specimen, on vacuum or on a reference scan, takes the descan off without this loss.
+- **Taking the slope off costs height.** `CenterOfMassReference.planeFit` removes a linear descan, and with it the part
+  of the phase that is a parabolic dome or a saddle over the whole scan. A blob near the middle whose width at half
+  height is a tenth of the scan keeps 98 %, a fifth 91 %, half of the scan 49 %; at the edge it loses more. A curved
+  descan is not taken off by a plane. A scan alone can't tell the two apart. An origin measured apart from the specimen,
+  on vacuum or on a reference scan, takes the descan off without this loss.
 - **Noise.** An empty specimen with 0.01 rad a step of noise in each shift gives a map that scatters by 0.0077 rad with
   the defaults, 0.0095 rad with `.mirrored` and 0.0124 rad with py4DSTEM (256 x 256; it scales with the noise). For
   counting noise alone and a uniform disk of radius k (Å⁻¹), a scan step s (Å) and N electrons a position, the noise is
@@ -87,4 +89,5 @@ phase tolerance 1e-12 radians. No bit-exact claim. No microscope validation.
 Measured maximum absolute gaps: periodic 7.772e-16 rad, 2× padded 2.221e-16 rad,
 3× physically calibrated padded 3.331e-16 rad. Fixture size 16,353 bytes. The tests cover all pins, the periodic
 planted phase and the invalid calibration, input and overflow cases. The mirrored solve has no fixture: its tests plant every
-cosine that fits the scan and has no mean slope (recovered within 1e-12) and the objects of the table (share within 1 %).
+cosine that fits the scan and has no mean slope (recovered within 1e-12) and four objects of the table at 128 x 128
+(share within 1 %).

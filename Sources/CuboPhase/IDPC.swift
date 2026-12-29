@@ -44,7 +44,7 @@ public enum IDPC {
     /// loses no height, up to the mean slope of the phase, which goes with the mean of the field. It also shows whatever is
     /// wrong with the shifts at large distances: a slope left by descan bends the whole map.
     /// ``CenterOfMassReference/planeFit`` takes the slope off, and with it height of features that are not small against
-    /// the scan (2 % at a tenth of its width, 45 % at half); an origin measured apart from the specimen does not.
+    /// the scan (2 % at a tenth of its width, half at half); an origin measured apart from the specimen does not.
     /// A padded grid that needs more than `memoryLimit` bytes (32 a point; half the physical memory by default) throws
     /// `MemoryCapExceeded`. The work space of the Fourier transform comes on top, up to another 32 a point.
     public static func integrate(_ field: ScanVectorField, rowSampling: Double = 1,
