@@ -70,12 +70,12 @@ public struct ParallaxDepthSectioner: Sendable {
         sign[0] = 0
         let fft = FFT2D(rows: rows, columns: columns)
         var spectra: [([Double], [Double])] = []
-        for image in stack {
-            try parallaxCheckCancelled(isCancelled)
-            var re = image, im = [Double](repeating: 0, count: count)
+        spectra.reserveCapacity(stack.count)
+        try ParallaxCores.batches(stack.count, bytesPerImage: 0, check: { try parallaxCheckCancelled(isCancelled) }, make: { i in
+            var re = stack[i], im = [Double](repeating: 0, count: count)
             fft.transform(&re, &im, inverse: false)
-            spectra.append((re, im))
-        }
+            return (re, im)
+        }, use: { _, made in spectra += made })
         self.rows = rows; self.columns = columns; self.probeAngles = probeAngles; self.sampling = sampling
         self.sign = sign; self.envelope = envelope; self.fft = fft; self.spectra = spectra
     }
@@ -87,10 +87,10 @@ public struct ParallaxDepthSectioner: Sendable {
         guard depth.isFinite else { throw ParallaxError.invalidInput }
         let count = rows * columns
         var mean = [Double](repeating: 0, count: count)
-        for (b, spectrum) in spectra.enumerated() {
-            try parallaxCheckCancelled(isCancelled)
+        try ParallaxCores.batches(spectra.count, bytesPerImage: 2 * count * MemoryLayout<Double>.stride,
+                                  check: { try parallaxCheckCancelled(isCancelled) }, make: { b in
             let sr = -probeAngles[b].row * depth / sampling.row, sc = -probeAngles[b].column * depth / sampling.column
-            var re = spectrum.0, im = spectrum.1
+            var (re, im) = spectra[b]
             for r in 0..<rows { for c in 0..<columns {
                 let i = r * columns + c
                 let phase = -2 * Double.pi * (parallaxFrequency(r, rows) * sr + parallaxFrequency(c, columns) * sc)
@@ -99,8 +99,13 @@ public struct ParallaxDepthSectioner: Sendable {
                 re[i] = a * cs - bb * sn; im[i] = a * sn + bb * cs
             } }
             fft.transform(&re, &im, inverse: true)
-            for i in 0..<count { mean[i] += re[i] }
-        }
+            return re
+        }, use: { _, shifted in
+            mean.withUnsafeMutableBufferPointer { mean in
+                nonisolated(unsafe) let mean = mean.baseAddress!                                                // a strip has its own pixels
+                ParallaxCores.strips(count) { strip in for re in shifted { for i in strip { mean[i] += re[i] } } }
+            }
+        })
         let n = Double(spectra.count)
         let plane = mean.map { $0 / n }
         guard plane.allSatisfy(\.isFinite) else { throw ParallaxError.nonfiniteValues }
@@ -114,7 +119,7 @@ public enum ParallaxDepthSectioning: Sendable {
     /// sign-CTF-corrected stack after a Fourier shift of `-angle * depth / sampling` pixels.
     ///
     /// The forward transforms are computed once for all depths (see ``ParallaxDepthSectioner`` to form planes
-    /// one at a time). `isCancelled` is polled before every image of every plane and throws
+    /// one at a time). `isCancelled` is polled before every batch of images (two for every core) and throws
     /// `CancellationError` when it returns true; `progress` receives `(completed, total)` planes.
     ///
     /// - Parameters:

@@ -1,5 +1,6 @@
 import Foundation
 import CuboCore
+import Synchronization
 
 /// Result of a kernel-density upsampling of an aligned bright-field stack.
 public struct ParallaxSubpixelResult: Sendable {
@@ -112,31 +113,9 @@ public enum ParallaxSubpixel: Sendable {
             outRows > 0, outColumns > 0, checkedProduct(outRows, outColumns) != nil else { throw ParallaxError.invalidInput }
         let total = try checkedMapCount("The upsampled parallax image", rows: outRows, columns: outColumns,
             elementBytes: 4 * MemoryLayout<Double>.stride, cap: memoryLimit)
-        var count = [Double](repeating: 0, count: total), output = count
-        func wrap(_ v: Int, _ n: Int) -> Int { let r = v % n; return r >= 0 ? r : r + n }
         func sinc(_ x: Double) -> Double { x == 0 ? 1 : sin(.pi * x) / (.pi * x) }
-        for (b, image) in images.enumerated() {
-            for r in 0..<rows { for c in 0..<columns {
-                let o = r * columns + c
-                let xr = (Double(r) + (probeOffsets?.rows[o] ?? 0) + shifts[b].row) * factor
-                let xc = (Double(c) + (probeOffsets?.columns[o] ?? 0) + shifts[b].column) * factor
-                guard abs(xr) < gridLimit, abs(xc) < gridLimit else { throw ParallaxError.invalidInput }   // NaN too
-                let fr = Int(floor(xr)), fc = Int(floor(xc)), dr = xr - Double(fr), dc = xc - Double(fc)
-                let v = image[r * columns + c]
-                func add(_ i: Int, _ j: Int, _ w: Double) {
-                    let t = wrap(fr + i, outRows) * outColumns + wrap(fc + j, outColumns)
-                    count[t] += w; output[t] += w * v
-                }
-                if let order = lanczosOrder {
-                    for i in (1 - order)...order { for j in (1 - order)...order {
-                        add(i, j, sinc(Double(i) - dr) * sinc((Double(i) - dr) / Double(order))
-                            * (sinc(Double(j) - dc) * sinc((Double(i) - dc) / Double(order))))
-                    } }
-                } else {
-                    add(0, 0, (1 - dr) * (1 - dc)); add(1, 0, dr * (1 - dc)); add(0, 1, (1 - dr) * dc); add(1, 1, dr * dc)
-                }
-            } }
-        }
+        var (count, output) = try deposit(images, rows: rows, columns: columns, shifts: shifts, factor: factor, lanczosOrder: lanczosOrder,
+                                          probeOffsets: probeOffsets, outRows: outRows, outColumns: outColumns)
         let sigma = sigmaPixels * factor
         count = try gaussian(count, outRows, outColumns, sigma); output = try gaussian(output, outRows, outColumns, sigma)
         for i in 0..<total { output[i] = count[i] > 1e-3 ? output[i] / count[i] : 1 }
@@ -154,6 +133,95 @@ public enum ParallaxSubpixel: Sendable {
         return .init(image: output, rows: outRows, columns: outColumns, factor: factor)
     }
 
+    /// Spreads every pixel over the cells around its place on the upsampled grid: the sums of the weights and of the weighted values.
+    /// Each core takes a band of the upsampled rows and goes through the images in order, past the rows of pixels that land elsewhere.
+    private static func deposit(_ images: [[Double]], rows: Int, columns: Int, shifts: [ParallaxShift], factor: Double, lanczosOrder: Int?,
+                                probeOffsets: ParallaxProbeOffsets?, outRows: Int, outColumns: Int) throws -> (weights: [Double], values: [Double]) {
+        // How far the offsets of a row of pixels reach. A coordinate grows with its offset, so the ends stand for all between.
+        var lowest = [Double](repeating: 0, count: rows), highest = lowest
+        if let probeOffsets {
+            guard probeOffsets.rows.allSatisfy(\.isFinite), probeOffsets.columns.allSatisfy(\.isFinite) else { throw ParallaxError.invalidInput }
+            for r in 0..<rows {
+                let row = probeOffsets.rows[(r * columns)..<((r + 1) * columns)]
+                lowest[r] = row.min()!; highest[r] = row.max()!
+            }
+        }
+        @Sendable func place(_ pixel: Int, _ offset: Double, _ shift: Double) -> Double { (Double(pixel) + offset + shift) * factor }
+        let columnOffsets = (0..<columns).map { (c: Int) -> (low: Double, high: Double) in
+            guard let probeOffsets else { return (0, 0) }
+            var low = Double.infinity, high = -Double.infinity
+            for r in 0..<rows { low = min(low, probeOffsets.columns[r * columns + c]); high = max(high, probeOffsets.columns[r * columns + c]) }
+            return (low, high)
+        }
+        for shift in shifts {
+            for r in 0..<rows {
+                guard abs(place(r, lowest[r], shift.row)) < gridLimit, abs(place(r, highest[r], shift.row)) < gridLimit else { throw ParallaxError.invalidInput }
+            }
+            for c in 0..<columns {
+                guard abs(place(c, columnOffsets[c].low, shift.column)) < gridLimit,
+                      abs(place(c, columnOffsets[c].high, shift.column)) < gridLimit else { throw ParallaxError.invalidInput }
+            }
+        }
+
+        let first = lanczosOrder.map { 1 - $0 } ?? 0, last = lanczosOrder ?? 1, taps = last - first + 1
+        let lowestOffset = lowest, highestOffset = highest
+        var weights = [Double](repeating: 0, count: outRows * outColumns), values = weights
+        weights.withUnsafeMutableBufferPointer { weightBuffer in values.withUnsafeMutableBufferPointer { valueBuffer in
+            nonisolated(unsafe) let weights = weightBuffer.baseAddress!, values = valueBuffer.baseAddress!      // a band has its own rows
+            ParallaxCores.strips(outRows) { band in
+                var rowTap = [Double](repeating: 0, count: taps), columnTap = rowTap, mixedTap = rowTap
+                for (image, shift) in zip(images, shifts) {
+                    for r in 0..<rows {
+                        let low = Int(floor(place(r, lowestOffset[r], shift.row))) + first, high = Int(floor(place(r, highestOffset[r], shift.row))) + last
+                        guard reaches(low, high, band, of: outRows) else { continue }
+                        for c in 0..<columns {
+                            let o = r * columns + c
+                            let xr = place(r, probeOffsets?.rows[o] ?? 0, shift.row), xc = place(c, probeOffsets?.columns[o] ?? 0, shift.column)
+                            let fr = Int(floor(xr)), fc = Int(floor(xc)), dr = xr - Double(fr), dc = xc - Double(fc)
+                            guard reaches(fr + first, fr + last, band, of: outRows) else { continue }
+                            let v = image[o]
+                            func add(_ i: Int, _ j: Int, _ w: Double) {
+                                let row = wrapped(fr + i, outRows)
+                                guard band.contains(row) else { return }
+                                let t = row * outColumns + wrapped(fc + j, outColumns)
+                                weights[t] += w; values[t] += w * v
+                            }
+                            if let lanczosOrder {
+                                for k in 0..<taps {
+                                    let i = Double(first + k)
+                                    rowTap[k] = sinc(i - dr) * sinc((i - dr) / Double(lanczosOrder))
+                                    columnTap[k] = sinc(i - dc); mixedTap[k] = sinc((i - dc) / Double(lanczosOrder))
+                                }
+                                // the second factor of the column takes the row's index, as py4DSTEM's does
+                                for i in 0..<taps { for j in 0..<taps { add(first + i, first + j, rowTap[i] * (columnTap[j] * mixedTap[i])) } }
+                            } else {
+                                add(0, 0, (1 - dr) * (1 - dc)); add(1, 0, dr * (1 - dc)); add(0, 1, (1 - dr) * dc); add(1, 1, dr * dc)
+                            }
+                        }
+                    }
+                }
+            }
+        } }
+        return (weights, values)
+    }
+
+    private static func sinc(_ x: Double) -> Double { x == 0 ? 1 : sin(.pi * x) / (.pi * x) }
+
+    /// `value` modulo `count`, not negative.
+    @inline(__always)
+    private static func wrapped(_ value: Int, _ count: Int) -> Int {
+        if value >= 0, value < count { return value }
+        let r = value % count
+        return r >= 0 ? r : r + count
+    }
+
+    /// Whether one of the rows `low...high`, each modulo `count`, is in `band`.
+    @inline(__always)
+    private static func reaches(_ low: Int, _ high: Int, _ band: Range<Int>, of count: Int) -> Bool {
+        let start = wrapped(low, count), end = start + high - low       // `end` may be past the last row: it goes on from the first
+        return (start < band.upperBound && end >= band.lowerBound) || end - count >= band.lowerBound
+    }
+
     /// `scipy.ndimage.gaussian_filter` (mode reflect, truncate 4) on a row-major image. A kernel of more than 2^20 pixels per
     /// side is refused.
     static func gaussian(_ source: [Double], _ rows: Int, _ columns: Int, _ sigma: Double) throws -> [Double] {
@@ -161,50 +229,79 @@ public enum ParallaxSubpixel: Sendable {
         guard sigma <= Double(1 << 18) else { throw ParallaxError.invalidInput }
         let radius = Int(4 * sigma + 0.5)
         guard radius > 0 else { return source }
-        var taps = (-radius...radius).map { exp(-Double($0 * $0) / (2 * sigma * sigma)) }
-        let sum = taps.reduce(0, +); taps = taps.map { $0 / sum }
-        func reflect(_ v: Int, _ n: Int) -> Int {
+        var weights = (-radius...radius).map { exp(-Double($0 * $0) / (2 * sigma * sigma)) }
+        let sum = weights.reduce(0, +); weights = weights.map { $0 / sum }
+        let taps = weights
+        @Sendable func reflect(_ v: Int, _ n: Int) -> Int {
             guard n > 1 else { return 0 }
             var i = v
             while i < 0 || i >= n { i = i < 0 ? -i - 1 : 2 * n - i - 1 }
             return i
         }
-        var tmp = source, out = source
-        for r in 0..<rows { for c in 0..<columns {
-            var s = 0.0
-            for o in -radius...radius { s += source[r * columns + reflect(c + o, columns)] * taps[o + radius] }
-            tmp[r * columns + c] = s
+        var along = [Double](repeating: 0, count: rows * columns), out = along
+        source.withUnsafeBufferPointer { source in along.withUnsafeMutableBufferPointer { along in
+            nonisolated(unsafe) let source = source.baseAddress!, along = along.baseAddress!                    // a strip has its own rows
+            ParallaxCores.strips(rows) { strip in
+                for r in strip {
+                    let line = source + r * columns
+                    for c in 0..<columns {
+                        var s = 0.0
+                        if c >= radius, c + radius < columns {
+                            for o in 0...2 * radius { s += line[c - radius + o] * taps[o] }
+                        } else {
+                            for o in 0...2 * radius { s += line[reflect(c - radius + o, columns)] * taps[o] }
+                        }
+                        along[r * columns + c] = s
+                    }
+                }
+            }
         } }
-        for r in 0..<rows { for c in 0..<columns {
-            var s = 0.0
-            for o in -radius...radius { s += tmp[reflect(r + o, rows) * columns + c] * taps[o + radius] }
-            out[r * columns + c] = s
+        along.withUnsafeBufferPointer { along in out.withUnsafeMutableBufferPointer { out in
+            nonisolated(unsafe) let along = along.baseAddress!, out = out.baseAddress!
+            ParallaxCores.strips(rows) { strip in
+                for r in strip { for o in 0...2 * radius {
+                    let line = along + reflect(r - radius + o, rows) * columns, tap = taps[o]
+                    for c in 0..<columns { out[r * columns + c] += line[c] * tap }
+                } }
+            }
         } }
         return out
     }
 
-    /// Mean absolute difference between the bilinearly sampled image and the stack, times `window`.
-    static func scores(_ image: ParallaxSubpixelResult, images: [[Double]], rows: Int, columns: Int,
-        shifts: [ParallaxShift], dr: [Double], dc: [Double], window: [Double]?) throws -> [Double] {
-        func wrap(_ v: Int, _ n: Int) -> Int { let r = v % n; return r >= 0 ? r : r + n }
-        var out = [Double](repeating: 0, count: rows * columns)
-        for r in 0..<rows { for c in 0..<columns {
-            let o = r * columns + c
-            var sum = 0.0
-            for (b, im) in images.enumerated() {
-                let xr = (Double(r) + dr[o] + shifts[b].row) * image.factor
-                let xc = (Double(c) + dc[o] + shifts[b].column) * image.factor
-                guard abs(xr) < gridLimit, abs(xc) < gridLimit else { throw ParallaxError.invalidInput }   // NaN too
-                let fr = Int(floor(xr)), fc = Int(floor(xc)), a = xr - Double(fr), q = xc - Double(fc)
-                let r0 = wrap(fr, image.rows), r1 = wrap(fr + 1, image.rows)
-                let c0 = wrap(fc, image.columns), c1 = wrap(fc + 1, image.columns)
-                let v = image.image[r0 * image.columns + c0] * (1 - a) * (1 - q) + image.image[r1 * image.columns + c0] * a * (1 - q)
-                    + image.image[r0 * image.columns + c1] * (1 - a) * q + image.image[r1 * image.columns + c1] * a * q
-                sum += abs(v - im[o])
+    /// Mean absolute difference between the bilinearly sampled image and the stack, times `window`: in Double, or in Float for the
+    /// application's loop.
+    static func scores<T: BinaryFloatingPoint & Sendable>(_ image: [T], imageRows: Int, imageColumns: Int, factor: T, images: [[T]], rows: Int, columns: Int,
+        shifts: [(row: T, column: T)], dr: [T], dc: [T], window: [T]?) throws -> [T] {
+        var out = [T](repeating: 0, count: rows * columns)
+        let refused = Atomic<Bool>(false), limit = T(gridLimit)
+        out.withUnsafeMutableBufferPointer { out in image.withUnsafeBufferPointer { image in
+            nonisolated(unsafe) let out = out.baseAddress!, image = image.baseAddress!                          // a strip has its own rows
+            ParallaxCores.strips(rows) { strip in
+                for (b, measured) in images.enumerated() {
+                    let shift = shifts[b]
+                    for r in strip { for c in 0..<columns {
+                        let o = r * columns + c
+                        let xr = (T(r) + dr[o] + shift.row) * factor, xc = (T(c) + dc[o] + shift.column) * factor
+                        guard abs(xr) < limit, abs(xc) < limit else { refused.store(true, ordering: .relaxed); return }   // NaN too
+                        let fr = Int(xr.rounded(.down)), fc = Int(xc.rounded(.down)), a = xr - T(fr), q = xc - T(fc)
+                        let r0 = wrapped(fr, imageRows) * imageColumns, r1 = wrapped(fr + 1, imageRows) * imageColumns
+                        let c0 = wrapped(fc, imageColumns), c1 = wrapped(fc + 1, imageColumns)
+                        let upper: T = image[r0 + c0] * (1 - a) * (1 - q), lower: T = image[r1 + c0] * a * (1 - q)
+                        let upperNext: T = image[r0 + c1] * (1 - a) * q, lowerNext: T = image[r1 + c1] * a * q
+                        out[o] += abs(upper + lower + upperNext + lowerNext - measured[o])
+                    } }
+                }
+                for o in strip.lowerBound * columns ..< strip.upperBound * columns { out[o] = out[o] / T(images.count) * (window?[o] ?? 1) }
             }
-            out[o] = sum / Double(images.count) * (window?[o] ?? 1)
         } }
+        guard !refused.load(ordering: .relaxed) else { throw ParallaxError.invalidInput }
         return out
+    }
+
+    private static func scores(_ image: ParallaxSubpixelResult, images: [[Double]], rows: Int, columns: Int,
+        shifts: [ParallaxShift], dr: [Double], dc: [Double], window: [Double]?) throws -> [Double] {
+        try scores(image.image, imageRows: image.rows, imageColumns: image.columns, factor: image.factor, images: images, rows: rows, columns: columns,
+                   shifts: shifts.map { ($0.row, $0.column) }, dr: dr, dc: dc, window: window)
     }
 
     /// Iterative probe-position correction, following py4DSTEM `subpixel_alignment` with

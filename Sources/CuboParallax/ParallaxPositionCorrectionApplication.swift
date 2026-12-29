@@ -32,20 +32,8 @@ extension ParallaxSubpixel {
         }
         func scoreMap(_ image: [Float], outRows: Int, outColumns: Int, _ dr: [Float], _ dc: [Float], window: [Float]?) throws -> [Float] {
             try parallaxCheckCancelled(isCancelled)
-            var scores = [Float](repeating: 0, count: n)
-            for row in 0..<rows { for column in 0..<columns {
-                let position = row * columns + column
-                var score: Float = 0
-                for b in stack.indices {
-                    let sampled = try bilinear(image, rows: outRows, columns: outColumns,
-                        row: (Float(row) + dr[position] + totalShifts[b].row) * factor,
-                        column: (Float(column) + dc[position] + totalShifts[b].column) * factor)
-                    score += abs(sampled - stack[b][position])
-                }
-                score /= Float(stack.count)
-                scores[position] = score * (window?[position] ?? 1)
-            } }
-            return scores
+            return try Self.scores(image, imageRows: outRows, imageColumns: outColumns, factor: factor, images: stack, rows: rows, columns: columns,
+                              shifts: totalShifts, dr: dr, dc: dc, window: window)
         }
         func mean(_ values: [Float]) -> Float { values.reduce(0, +) / Float(values.count) }
 
@@ -106,18 +94,5 @@ extension ParallaxSubpixel {
         return ParallaxPositionCorrectionResult(
             offsets: ParallaxProbeOffsets(rows: probeRows.map(Double.init), columns: probeColumns.map(Double.init)),
             scores: history.map(Double.init), image: kde)
-    }
-
-    private static func bilinear(_ image: [Float], rows: Int, columns: Int, row: Float, column: Float) throws -> Float {
-        guard abs(row) < Float(gridLimit), abs(column) < Float(gridLimit) else { throw ParallaxError.invalidInput }   // NaN too
-        func wrap(_ value: Int, _ count: Int) -> Int { let r = value % count; return r >= 0 ? r : r + count }
-        let rowFloor = Int(floor(row)), columnFloor = Int(floor(column))
-        let rowFraction = row - Float(rowFloor), columnFraction = column - Float(columnFloor)
-        let row0 = wrap(rowFloor, rows), row1 = wrap(rowFloor + 1, rows)
-        let column0 = wrap(columnFloor, columns), column1 = wrap(columnFloor + 1, columns)
-        return image[row0 * columns + column0] * (1 - rowFraction) * (1 - columnFraction)
-            + image[row1 * columns + column0] * rowFraction * (1 - columnFraction)
-            + image[row0 * columns + column1] * (1 - rowFraction) * columnFraction
-            + image[row1 * columns + column1] * rowFraction * columnFraction
     }
 }
