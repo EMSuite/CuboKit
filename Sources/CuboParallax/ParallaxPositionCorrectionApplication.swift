@@ -33,7 +33,7 @@ extension ParallaxSubpixel {
         func scoreMap(_ image: [Float], outRows: Int, outColumns: Int, _ dr: [Float], _ dc: [Float], window: [Float]?) throws -> [Float] {
             try parallaxCheckCancelled(isCancelled)
             return try Self.scores(image, imageRows: outRows, imageColumns: outColumns, factor: factor, images: stack, rows: rows, columns: columns,
-                              shifts: totalShifts, dr: dr, dc: dc, window: window)
+                                   shifts: totalShifts, dr: dr, dc: dc, window: window)
         }
         func mean(_ values: [Float]) -> Float { values.reduce(0, +) / Float(values.count) }
 

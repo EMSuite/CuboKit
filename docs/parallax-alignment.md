@@ -194,26 +194,27 @@ compares the new code within 1e-12 of `max(1, max|expected|)`; the measured gap 
   applied): measured 2.6e-15, written 1e-12 (the sign of `sin chiEven` is the one discontinuity; the pins' smallest
   `|sin|` on active pixels is 0.004). Multiplying the spectrum by the returned transfer reproduces `image` to 1e-13.
 - **Cancellation and progress.** `align`, `ParallaxFourierShifter.shifted` (batch), `ParallaxReconstruction.reconstruct`
-  and `process`, `ParallaxDepthSectioning.section` and `ParallaxSubpixel.correctPositions` take
-  `isCancelled: (() -> Bool)? = nil` and `progress: ((completed, total) -> Void)? = nil`. Cancellation throws
-  `CancellationError`; it is polled before every image, group, batch of images, plane, deposition or iteration (the longest
-  unpolled stretch is one correlation, one batch of Fourier shifts, one KDE or one scoring pass). Progress units: one per image (`align`,
-  batch shift), per alignment bin (`reconstruct`), per plane (`section`), per iteration (`correctPositions`);
-  `process` reports bins followed by position-correction iterations over one total. Results with the closures set and
-  never tripping are identical to those without.
+  and `process`, `ParallaxDepthSectioning.section` and `ParallaxSubpixel.correctPositions` take `isCancelled: (() ->
+  Bool)? = nil` and `progress: ((completed, total) -> Void)? = nil`. Cancellation throws `CancellationError`; it is polled
+  before every image, group, batch of images, plane, deposition or iteration (the longest unpolled stretch is one
+  correlation, one batch of Fourier shifts, one KDE or one scoring pass). Progress units: one per image (`align`, batch
+  shift), per alignment bin (`reconstruct`), per plane (`section`), per iteration (`correctPositions`); `process` reports
+  bins followed by position-correction iterations over one total. Results with the closures set and never tripping are
+  identical to those without.
 - **`ParallaxDepthSectioner`**: the sign-CTF filter, envelope and the forward FFT of every image are computed once in
   the initialiser; `plane(atDepth:)` forms one plane (phase ramp and inverse transform per image only) and may be
   called from several threads. `section` is now a loop over it, so it returns the same planes (bit-identical, tested),
   and an app that wants between-plane cancellation or per-plane results no longer repeats the forward FFTs.
-- **Every core after the alignment too.** The upsampled image (`kernelDensity`), the scores of the position correction and the depth
-  sections run on every core. Each cell or pixel is added up by one core in the order of the plain loop, so the bits are those of the
-  loops they replace, whatever the number of cores (`SubpixelCoresTests` holds the image, the scores and the depth sections to plain
-  loops, and the position correction to its result on one core). The depth sections compute two images for every core at a time,
-  fewer where that would take more than 256 MB (up to 48 bytes a pixel and image; then all of eight cores up to about 800 x 800 pixels, one
-  core from about 1700 x 1700). On 120 images of 150 x 170 (`SubpixelBench`, the fastest of three runs on four shared Linux cores):
-  the image at factor 2 from 60 to 26 ms, with Lanczos 3 from 3.2 to 0.3 s (its weights are also computed once per axis instead of
-  once per cell), two iterations of the position correction from 0.9 to 0.4 s in both variants, three depth planes from 0.8 to 0.3 s.
-  Not timed on a Mac yet.
+- **Every core after the alignment too.** The upsampled image (`kernelDensity`), the scores of the position correction and
+  the depth sections run on every core. Each cell or pixel is added up by one core in the order of the plain loop, so the
+  bits are those of the loops they replace, whatever the number of cores (`SubpixelCoresTests` holds the image, the scores
+  and the depth sections to plain loops, and the position correction to its result on one core). The depth sections
+  compute two images for every core at a time, fewer where that would take more than 256 MB (up to 48 bytes a pixel and
+  image; then all of eight cores up to about 800 x 800 pixels, one core from about 1700 x 1700). On 120 images of 150 x
+  170 (`SubpixelBench`, the fastest of three runs on four shared Linux cores): the image at factor 2 from 60 to 26 ms,
+  with Lanczos 3 from 3.2 to 0.3 s (its weights are also computed once per axis instead of once per cell), two iterations
+  of the position correction from 0.9 to 0.4 s in both variants, three depth planes from 0.8 to 0.3 s. Not timed on a Mac
+  yet.
 - **`ParallaxPositionCorrectionVariant.application`** (option `variant`; `.py4DSTEM` is the default): the application's
   loop. Float offsets, steps and scores (the deposition stays Double and is rounded to Float for scoring, the shifts are
   Float), no regularisation (`gaussianSigma`, `lowpass`, `highpass` must be `nil` or the call is `invalidInput`), the

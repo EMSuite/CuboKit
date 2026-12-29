@@ -133,8 +133,8 @@ public enum ParallaxDepthSectioning: Sendable {
     ///
     /// The forward transforms are computed once for all depths (see ``ParallaxDepthSectioner`` to form planes
     /// one at a time). `isCancelled` is polled before every batch of images (two for every core, fewer for
-    /// large images) and throws
-    /// `CancellationError` when it returns true; `progress` receives `(completed, total)` planes.
+    /// large images) and throws `CancellationError` when it returns true; `progress` receives `(completed, total)`
+    /// planes.
     ///
     /// - Parameters:
     ///   - stack: aligned images, each `rows * columns`, row-major.

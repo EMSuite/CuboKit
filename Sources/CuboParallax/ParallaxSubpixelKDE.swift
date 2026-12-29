@@ -113,7 +113,6 @@ public enum ParallaxSubpixel: Sendable {
             outRows > 0, outColumns > 0, checkedProduct(outRows, outColumns) != nil else { throw ParallaxError.invalidInput }
         let total = try checkedMapCount("The upsampled parallax image", rows: outRows, columns: outColumns,
             elementBytes: 4 * MemoryLayout<Double>.stride, cap: memoryLimit)
-        func sinc(_ x: Double) -> Double { x == 0 ? 1 : sin(.pi * x) / (.pi * x) }
         var (count, output) = try deposit(images, rows: rows, columns: columns, shifts: shifts, factor: factor, lanczosOrder: lanczosOrder,
                                           probeOffsets: probeOffsets, outRows: outRows, outColumns: outColumns)
         let sigma = sigmaPixels * factor
