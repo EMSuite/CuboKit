@@ -42,7 +42,10 @@ struct MetalSingleTests {
     @Test func patchesWrapAndDarkPatterns() throws {
         let inner = try SinglePrecisionNonSquareTests.scene(rows: 22, columns: 21, size: 60)
         let object = try PtychographyArray(rows: 41, columns: 37, real: [Double](repeating: 1, count: 41 * 37), imaginary: [Double](repeating: 0, count: 41 * 37))
-        let positions = (0..<12).map { PtychographyPosition(row: -3.3 + 8.4 * Double($0 / 4), column: 38.6 - 13.7 * Double($0 % 4)) }
+        let positions = (0..<12).map { (place: Int) -> PtychographyPosition in
+            let row: Double = 8.4 * Double(place / 4), column: Double = 13.7 * Double(place % 4)
+            return PtychographyPosition(row: -3.3 + row, column: 38.6 - column)
+        }
         var amplitudes = inner.amplitudes
         for k in 0..<22 * 21 { amplitudes[k] = 0 }
         let s = Scene(amplitudes: amplitudes, positions: positions, object: object, probe: inner.probe)

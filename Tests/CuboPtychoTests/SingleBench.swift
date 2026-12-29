@@ -56,7 +56,10 @@ struct PtychoSingleBench {
         let object = try PtychographyArray(rows: size, columns: size, real: [Double](repeating: 1, count: size * size),
                                            imaginary: [Double](repeating: 0, count: size * size))
         let step = Double(d) / Double(side)
-        let positions = (0..<count).map { PtychographyPosition(row: Double(d) / 2 + Double($0 / side) * step + 0.3, column: Double(d) / 2 + Double($0 % side) * step) }
+        let positions = (0..<count).map { (place: Int) -> PtychographyPosition in
+            let centre: Double = Double(d) / 2, row: Double = Double(place / side) * step, column: Double = Double(place % side) * step
+            return PtychographyPosition(row: centre + row + 0.3, column: centre + column)
+        }
         func best(_ path: ComputePath, iterations: Int) throws -> Double {
             var least = Double.infinity
             for run in 0..<5 {
@@ -87,7 +90,10 @@ struct PtychoSingleBench {
             return 0.3 * wave + 0.2 * diagonal
         }
         let ones = try object { _, _ in 0 }
-        let positions = (0..<64).map { PtychographyPosition(row: Double(36 + 8 * ($0 / 8)), column: Double(36 + 8 * ($0 % 8))) }
+        let positions = (0..<64).map { (place: Int) -> PtychographyPosition in
+            let row: Int = 36 + 8 * (place / 8), column: Int = 36 + 8 * (place % 8)
+            return PtychographyPosition(row: Double(row), column: Double(column))
+        }
         let fft = FFT2D(rows: d, columns: d)
         var amplitudes = [Double]()
         for p in positions {
