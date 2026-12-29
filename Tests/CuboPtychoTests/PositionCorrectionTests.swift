@@ -6,6 +6,7 @@ import CuboPtycho
 // (tools/ptycho/position_pins.py): 8 x 8 positions that start up to 0.3 px from the data's, four iterations.
 // Tolerance on the object, probe and errors 2e-6 (max abs over max(1, max |oracle|)); on the positions 2e-6 px (absolute, over max(1, max))
 // (measured 6.2e-7; py4DSTEM keeps them in Float32 and solves a 2 x 2 normal system per pattern in Float32).
+// The Float32 engine is held to the same pins at the same tolerance, on the CPU and where there is one on the GPU (measured 5.5e-7 on the CPU).
 
 private struct Cx: Decodable { let real: [Double]; let imaginary: [Double] }
 private struct Settings: Decodable {
@@ -57,6 +58,18 @@ private func correction(_ s: Settings, _ p: Pin) -> PtychographyPositionCorrecti
             // the positions did move (the pin would not catch an engine that ignores the option)
             let moved = zip(r.positions, p.nominalPositions).map { max(abs($0.row - $1[0]), abs($0.column - $1[1])) }.max()!
             #expect(moved > 0.05)
+            for path in PositionCorrectionSingleTests.paths {
+                let f = try SingleslicePtychography.reconstructSingle(
+                    amplitudes: p.amplitudes.map { Float($0) }, positions: positions(p.nominalPositions), object: object, probe: probe,
+                    iterations: 4, stepSize: 0.35, normalizationMinimum: 0.7, fixProbe: c.fixProbe,
+                    errorNormalization: .meanIntensity(p.meanIntensity), positionCorrection: correction(c.settings, p), path: path)
+                let pg = max(gap(f.positions.map(\.row), c.positions.map { $0[0] }), gap(f.positions.map(\.column), c.positions.map { $0[1] }))
+                let g = [gap(f.object.real, c.object.real), gap(f.object.imaginary, c.object.imaginary),
+                         gap(f.probe.real, c.probe.real), gap(f.probe.imaginary, c.probe.imaginary), gap(f.errors, c.errors)]
+                print("POSITIONS \(c.name) Float32 \(path) positions \(pg) object/probe/errors \(g)")
+                #expect(pg < 2e-6, "\(path)")
+                #expect(g.max()! < 2e-6, "\(path)")
+            }
         }
     }
 
@@ -127,6 +140,10 @@ private func correction(_ s: Settings, _ p: Pin) -> PtychographyPositionCorrecti
             #expect(throws: PtychographyError.self) {
                 try SingleslicePtychography.reconstruct(amplitudes: p.amplitudes, positions: given, object: object, probe: probe,
                                                         iterations: 1, positionCorrection: b)
+            }
+            #expect(throws: PtychographyError.self) {
+                try SingleslicePtychography.reconstruct(amplitudes: p.amplitudes, positions: given, object: object, probe: probe,
+                                                        iterations: 1, positionCorrection: b, precision: .single)
             }
         }
     }

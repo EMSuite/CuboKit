@@ -14,7 +14,7 @@ Reconstruction uses periodic object patches, ties-to-even rounding, Fourier shif
 of the probe for fractional positions, the reference's normalized gradient updates,
 and an object amplitude cap of one (or unit amplitude for pure-phase objects). The cap is py4DSTEM's and on by default;
 `constrainObjectAmplitude: false` is the 4DSTEM Studio app's option to leave the amplitude free (a deviation from py4DSTEM, which has no switch; `purePhaseObject` still wins).
-Probe updating can be disabled. Positions stay fixed unless `positionCorrection` is given (single-slice only, py4DSTEM's `fix_positions=False`). Two probe constraints are options,
+Probe updating can be disabled. Positions stay fixed unless `positionCorrection` is given (single-slice only, in Double and in Float32, py4DSTEM's `fix_positions=False`). Two probe constraints are options,
 off by default: centre-of-mass centering (`fixProbeCenterOfMass`) and the real-space
 top-hat amplitude constraint (`constrainProbeAmplitude` with relative radius and width),
 applied in py4DSTEM's order after each probe update; a fixed Fourier aperture

@@ -280,6 +280,15 @@ do {
                                                                        object: streamed.object, probe: streamed.probe, iterations: 1)
     let fromMemory = try await SingleslicePtychography.reconstructSingle(amplitudes: held, positions: streamed.positions,
                                                                          object: streamed.object, probe: streamed.probe, iterations: 1)
+    let moves = PtychographyPositionCorrection(stepSize: 0.5, maxUpdateDistance: 0.1, rowSampling: 0.5, columnSampling: 0.5)
+    let movedStream = try await SingleslicePtychography.reconstructSingle(
+        amplitudes: streamed.amplitudes, positions: streamed.positions, object: streamed.object, probe: streamed.probe, iterations: 1,
+        positionCorrection: moves)
+    let movedArray = try SingleslicePtychography.reconstructSingle(
+        amplitudes: prepared.amplitudes.values.map { Float($0) }, positions: streamed.positions, object: streamed.object, probe: streamed.probe,
+        iterations: 1, positionCorrection: moves)
+    check("CuboPtycho position correction in Float32", movedStream.positions.map(\.row) == movedArray.positions.map(\.row)
+          && movedArray.positions.map(\.row) != streamed.positions.map(\.row))
     check("CuboPtycho amplitude stream", held.isHeld && !streamed.amplitudes.isHeld && fromCube.errors == fromMemory.errors
           && fromCube.object.real == fromMemory.object.real
           && PtychographyAmplitudeStream.heldByteCount(for: eager.shape) == prepared.amplitudes.values.count * 4)

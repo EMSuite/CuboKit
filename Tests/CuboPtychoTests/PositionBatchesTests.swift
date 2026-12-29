@@ -50,12 +50,12 @@ import Testing
         for sizes in Self.sizes { #expect(try Self.run(detector, precision, nil, sizes) == loop) }
     }
 
-    @Test(arguments: detectors)
-    func thePositionCorrectionDoesNotDependOnTheBatches(detector: (Int, Int)) throws {
+    @Test(arguments: [PtychographyPrecision.double, .single], detectors)
+    func thePositionCorrectionDoesNotDependOnTheBatches(precision: PtychographyPrecision, detector: (Int, Int)) throws {
         let correction = PtychographyPositionCorrection(stepSize: 0.4, constrainCenterOfMass: true)
-        let loop = try Self.run(detector, .double, correction, Sizes(batch: 1, workers: 1))
-        for sizes in Self.sizes { #expect(try Self.run(detector, .double, correction, sizes) == loop) }
-        #expect(try loop != Self.run(detector, .double, nil, Sizes(batch: 1, workers: 1)))     // it moves the positions
+        let loop = try Self.run(detector, precision, correction, Sizes(batch: 1, workers: 1))
+        for sizes in Self.sizes { #expect(try Self.run(detector, precision, correction, sizes) == loop) }
+        #expect(try loop != Self.run(detector, precision, nil, Sizes(batch: 1, workers: 1)))     // it moves the positions
     }
 
     /// Three states, or three slices.

@@ -45,6 +45,7 @@ struct PtychoSingleBench {
 
     /// The Float32 iteration on the CPU and with its transforms on the GPU (CuboKit#130): the best of four single iterations, after one that
     /// compiles the kernels and the transforms' graphs. The graphs are compiled again in every call, so a call of ten iterations is timed too.
+    /// The last pair corrects the positions in each of the ten.
     @Test(.enabled(if: GraphPath.runs, "no Metal device on this machine, or the Simulator's"),
           arguments: [(64, 2048), (128, 1024), (165, 512), (256, 256), (512, 64)])
     func cpuAgainstMetal(d: Int, count: Int) throws {
@@ -60,18 +61,20 @@ struct PtychoSingleBench {
             let centre: Double = Double(d) / 2, row: Double = Double(place / side) * step, column: Double = Double(place % side) * step
             return PtychographyPosition(row: centre + row + 0.3, column: centre + column)
         }
-        func best(_ path: ComputePath, iterations: Int) throws -> Double {
+        func best(_ path: ComputePath, iterations: Int, _ correction: PtychographyPositionCorrection? = nil) throws -> Double {
             var least = Double.infinity
             for run in 0..<5 {
                 let start = DispatchTime.now().uptimeNanoseconds
                 _ = try SingleslicePtychography.reconstructSingle(amplitudes: amplitudes, positions: positions, object: object, probe: probe,
-                                                                  iterations: iterations, path: path)
+                                                                  iterations: iterations, positionCorrection: correction, path: path)
                 if run > 0 { least = min(least, Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6) }
             }
             return least
         }
-        print(String(format: "PTYCHOMETAL %d x %dx%d, best of 4: one iteration CPU %.1f ms, Metal %.1f ms | ten iterations CPU %.1f ms, Metal %.1f ms",
-                     count, d, d, try best(.cpu, iterations: 1), try best(.metal, iterations: 1), try best(.cpu, iterations: 10), try best(.metal, iterations: 10)))
+        let moves = PtychographyPositionCorrection(maxUpdateDistance: 0.1, rowSampling: 1, columnSampling: 1)
+        print(String(format: "PTYCHOMETAL %d x %dx%d, best of 4: one iteration CPU %.1f ms, Metal %.1f ms | ten iterations CPU %.1f ms, Metal %.1f ms | correcting the positions CPU %.1f ms, Metal %.1f ms",
+                     count, d, d, try best(.cpu, iterations: 1), try best(.metal, iterations: 1), try best(.cpu, iterations: 10), try best(.metal, iterations: 10),
+                     try best(.cpu, iterations: 10, moves), try best(.metal, iterations: 10, moves)))
     }
 
     /// How far the Float32 paths go from the Double path on the usual start (CuboKit#130): a probe with a hard aperture on an object of

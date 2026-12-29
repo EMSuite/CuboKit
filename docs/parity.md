@@ -406,7 +406,7 @@ Supported input and numerical details: `docs/hot-pixels.md`.
 | py4DSTEM f050d207 | CuboKit | State |
 |---|---|---|
 | `ComplexProbe.build` | `PtychographyProbe.build` | partial: defocus, C12, C30, hard/cosine aperture; no coherence envelopes |
-| `SingleslicePtychography.reconstruct` gradient descent | `SingleslicePtychography.reconstruct` | partial: preprocessed amplitudes, complex object, fixed positions, full batches, probe updates, threshold/pure-phase object constraints, probe centre-of-mass (`fixProbeCenterOfMass`, default off), probe amplitude top-hat, fixed aperture (`fixProbeAperture`) and real-space support (`probeSupportMask`), py4DSTEM's error normalisation (`errorNormalization`), position correction (`positionCorrection`: `positions_step_size`, `max_position_update_distance`, `max_position_total_distance`, `fix_positions_com`); Fourier-amplitude, aberration-fitting, object filters, batching and the projection schemes absent |
+| `SingleslicePtychography.reconstruct` gradient descent | `SingleslicePtychography.reconstruct` | partial: preprocessed amplitudes, complex object, fixed or corrected positions, full batches, probe updates, threshold/pure-phase object constraints, probe centre-of-mass (`fixProbeCenterOfMass`, default off), probe amplitude top-hat, fixed aperture (`fixProbeAperture`) and real-space support (`probeSupportMask`), py4DSTEM's error normalisation (`errorNormalization`), position correction (`positionCorrection`: `positions_step_size`, `max_position_update_distance`, `max_position_total_distance`, `fix_positions_com`); Fourier-amplitude, aberration-fitting, object filters, batching and the projection schemes absent |
 | `MixedstatePtychography.reconstruct` (gradient descent) | `MixedstatePtychography.reconstruct`, `.orthogonalize`, `.initialProbes` | partial: as single-slice, with `orthogonalizeProbes`; `fix_probe_com` shifts every state by state 0's centre of mass; aperture constrains state 0, amplitude and support every state; the NumPy `RandomState` initial states are reproduced for a given seed; per-state eigenvector phase is a convention (tests align it) |
 | `MultislicePtychography.reconstruct` (gradient descent), `_precompute_propagator_arrays` | `MultislicePtychography.reconstruct`, `.propagators` | partial: slice stack, `slice_thicknesses` per interval, `identical_slices`, probe constraints as single-slice; `kz_regularization_filter`, `theta_x/theta_y`, TV and `middle_focus` absent; the caller gives one thickness per interval (py4DSTEM broadcasts a scalar) |
 | `_normalize_diffraction_intensities` | `PtychographyPreparation.amplitudes`, `.amplitudeStream` (Float32) | partial: per-position origins, order-1 (bilinear) and order-3 (spline, grid-wrap) shifts, square root of the clipped values, the mean intensity; `crop_patterns`, `positions_mask`, `region_of_interest_shape` resampling absent |
@@ -510,8 +510,8 @@ parked for later. Speed against py4DSTEM is in `docs/benchmarks.md`.
   of the Double stack) up to a byte limit; past it `reconstructSingle` makes them again from the cube in every iteration, a tile at a
   time, and gives the same bits on the CPU path. 160 x 160 positions of 128 x 128 (Linux, bilinear, one iteration): 0.19 GB at the peak streamed, 1.7 GB
   held, 5.0 GB from the Double array. Each iteration then also reads the file and shifts every pattern,
-  on fewer cores at large detectors (1024 x 1024 three). The Double, multislice and
-  mixed-state engines and position correction still need the whole stack.
+  on fewer cores at large detectors (1024 x 1024 three). With a position correction every iteration does so twice. The Double, multislice and
+  mixed-state engines still need the whole stack.
 - **Single-slice ptychography on Metal.** `reconstructSingle(path: .metal)` runs the transforms, the exit wave and the projection on the
   GPU in Float32; the CPU adds the positions up in scan order. It is held to the Double path at the Float32 tolerances of the CPU path:
   object 1e-4, probe 1e-5 of its largest value, errors 1e-5 relative (1e-4 at fractional positions). MPSGraph's Fourier transform took
@@ -522,6 +522,10 @@ parked for later. Speed against py4DSTEM is in `docs/benchmarks.md`.
   Another batch size or another GPU may change the last digits, as they do not on the CPU path. The CPU stays the default.
   In the iPad Simulator MPSGraph ends the process at its first buffer (iOS 27.2), so the path throws `CuboVirtualError.metal` there. It has
   never run on a real iPad.
+- **Position correction in Float32.** `reconstructSingle(positionCorrection:)` is held to the py4DSTEM pins of the Double path at the same 2e-6
+  (positions in pixels, object, probe, errors), on the CPU (measured 5.5e-7) and on Metal. Against the Double path the positions agree to 2e-5
+  pixels where the two equations of a move are well conditioned (measured 3.1e-6 on the CPU) and to 1e-3 on a smooth object where they are not (8e-5);
+  `docs/ptycho.md` says why.
 - **Ptychography in Float32 from an object of ones.** The tolerances above hold as long as no far field vanishes up to rounding. On the usual start,
   a probe with an aperture on an object of ones, the far field outside the aperture is rounding noise, and the projection gives the
   measured amplitude there a phase that is noise too, on every path, the Double one included. The reconstructions then go different

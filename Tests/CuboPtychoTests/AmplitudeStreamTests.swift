@@ -55,7 +55,7 @@ import Testing
     }
 
     static func bits(_ r: SingleslicePtychography.Result) -> [UInt64] {
-        [r.object.real, r.object.imaginary, r.probe.real, r.probe.imaginary, r.errors].flatMap { $0.map(\.bitPattern) }
+        [r.object.real, r.object.imaginary, r.probe.real, r.probe.imaginary, r.errors, r.positions.map(\.row), r.positions.map(\.column)].flatMap { $0.map(\.bitPattern) }
     }
 
     @Test(arguments: [PtychographyShift.bilinear, .cubicSpline], [PtychographyErrorNormalization.suppliedAmplitudeEnergy, .meanIntensity(700)])

@@ -265,7 +265,7 @@ private typealias Pins = ParallaxReconstructTests
     }
 
     /// Five images of a cross, one of them constant: its group has no shift of its own. Refused by default, also where the constant leaves
-    /// rounding noise in its correlation (as any value but zero does at these lengths); with `.zeroShift` it adds nothing to the fit.
+    /// rounding noise in its correlation (as any value but zero does at these lengths); with `.zeroShift` it adds a zero update to the fit.
     @Test(arguments: [0, 0.123, 0.7, 1])
     func flatCorrelation(blank: Double) async throws {
         let rows = 9, columns = 11, offsets = [(0, 0), (-2, 0), (0, -2), (0, 2), (2, 0)]

@@ -28,7 +28,7 @@ differs.
 | `CuboVirtual` (polar) | py4DSTEM's polar-elliptical cube (`PolarCube`) and radial background (`RadialBackground`) | py4DSTEM pins (CPU, Double) |
 | `CuboEmbedding` | PCA and Lloyd k-means on row-major matrices; binned diffraction feature vectors; py4DSTEM's `Featurization` with NMF and Gaussian mixtures | CPU Double; scikit-learn 1.4.2 (PCA, k-means) and 1.9.1 (NMF, GMM) pins; 4DSTEM Studio variants as named options; `docs/embedding.md` |
 | `CuboBragg` | py4DSTEM's `find_Bragg_disks`: hybrid cross-correlation with a probe kernel, maxima, the filter cascade, parabolic and multicorr refinement, per pattern, stack or cube; a disk threshold measured from the scan's own noise (`BraggThreshold`); the app's `ProbeRingHint`; `BraggVectorClassification`, virtual images from Bragg vectors, Bragg masks | CPU Double; 4DSTEM Studio differences as named options; py4DSTEM and app-source pins; `docs/bragg.md` |
-| `CuboPtycho` | probe construction and full-batch single-slice complex-object gradient descent from preprocessed amplitudes, held or streamed from the cube, on the CPU or in Float32 on Metal | fixed positions; selected constraints; py4DSTEM pins |
+| `CuboPtycho` | probe construction and full-batch single-slice complex-object gradient descent from preprocessed amplitudes, held or streamed from the cube, on the CPU or in Float32 on Metal | fixed or corrected positions; selected constraints; py4DSTEM pins |
 
 `CuboCore` also provides `HotPixelFilter.filter` for eager Float32 cubes, plus
 mean-pattern classification and single-frame replacement entry points. It follows
