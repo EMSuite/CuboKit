@@ -31,17 +31,22 @@ struct GraphFFTProbe {
             descriptor.scalingMode = inverse ? .size : .none
             let source = graph.placeholder(shape: shape, dataType: .complexFloat32, name: nil)
             let result = graph.fastFourierTransform(source, axes: [1, 2], descriptor: descriptor, name: nil)
-            let feeds = [source: MPSGraphTensorData(input, shape: shape, dataType: .complexFloat32)]
-            let results = [result: MPSGraphTensorData(output, shape: shape, dataType: .complexFloat32)]
+            let options = MPSGraphCompilationDescriptor()      // as the ptychography engine compiles it
+            options.optimizationLevel = .level0
+            let executable = graph.compile(with: MPSGraphDevice(mtlDevice: device),
+                                           feeds: [source: MPSGraphShapedType(shape: shape, dataType: .complexFloat32)],
+                                           targetTensors: [result], targetOperations: nil, compilationDescriptor: options)
+            let inputs = [MPSGraphTensorData(input, shape: shape, dataType: .complexFloat32)]
+            let results = [MPSGraphTensorData(output, shape: shape, dataType: .complexFloat32)]
             func run() -> [Float] {
-                autoreleasepool { graph.run(with: queue, feeds: feeds, targetOperations: nil, resultsDictionary: results) }
+                autoreleasepool { _ = executable.run(with: queue, inputs: inputs, results: results, executionDescriptor: nil) }
                 return Array(UnsafeBufferPointer(start: output.contents().assumingMemoryBound(to: Float.self), count: 2 * total))
             }
             let first = run()
             var times: [Double] = [], sameBits = true
             for _ in 0..<5 {
                 let start = DispatchTime.now().uptimeNanoseconds
-                autoreleasepool { graph.run(with: queue, feeds: feeds, targetOperations: nil, resultsDictionary: results) }
+                autoreleasepool { _ = executable.run(with: queue, inputs: inputs, results: results, executionDescriptor: nil) }
                 times.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6)
             }
             if run().map(\.bitPattern) != first.map(\.bitPattern) { sameBits = false }

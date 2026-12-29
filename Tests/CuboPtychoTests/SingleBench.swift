@@ -1,5 +1,6 @@
 import CuboCore
 import CuboPtycho
+import CuboVirtual
 import Foundation
 import Testing
 
@@ -40,6 +41,85 @@ struct PtychoSingleBench {
         print(String(format: "PTYCHOBENCH %dx%d 2 iterations x 49: Double median %.1f ms best %.1f ms | single median %.1f ms best %.1f ms | errors %.4f %.4f",
                      rows, columns, double.median, double.best, single.median, single.best,
                      double.result.errors.last!, single.result.errors.last!))
+    }
+
+    /// The Float32 iteration on the CPU and with its transforms on the GPU (CuboKit#130): the best of four single iterations, after one that
+    /// compiles the kernels and the transforms' graphs. The graphs are compiled again in every call, so a call of ten iterations is timed too.
+    @Test(.enabled(if: GraphPath.runs, "no Metal device on this machine, or the Simulator's"),
+          arguments: [(64, 2048), (128, 1024), (165, 512), (256, 256), (512, 64)])
+    func cpuAgainstMetal(d: Int, count: Int) throws {
+        let n = d * d, side = Int(Double(count).squareRoot().rounded(.up)), size = 2 * d + 64
+        let amplitudes = (0..<count * n).map { 0.5 + 0.4 * sin(Float($0 % 977) / 31) }
+        let probe = try PtychographyArray(rows: d, columns: d, real: (0..<n).map { k in
+            let r = Double(min(k / d, d - k / d)), c = Double(min(k % d, d - k % d)); return exp(-(r * r + c * c) / 400)
+        }, imaginary: [Double](repeating: 0, count: n))
+        let object = try PtychographyArray(rows: size, columns: size, real: [Double](repeating: 1, count: size * size),
+                                           imaginary: [Double](repeating: 0, count: size * size))
+        let step = Double(d) / Double(side)
+        let positions = (0..<count).map { (place: Int) -> PtychographyPosition in
+            let centre: Double = Double(d) / 2, row: Double = Double(place / side) * step, column: Double = Double(place % side) * step
+            return PtychographyPosition(row: centre + row + 0.3, column: centre + column)
+        }
+        func best(_ path: ComputePath, iterations: Int) throws -> Double {
+            var least = Double.infinity
+            for run in 0..<5 {
+                let start = DispatchTime.now().uptimeNanoseconds
+                _ = try SingleslicePtychography.reconstructSingle(amplitudes: amplitudes, positions: positions, object: object, probe: probe,
+                                                                  iterations: iterations, path: path)
+                if run > 0 { least = min(least, Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6) }
+            }
+            return least
+        }
+        print(String(format: "PTYCHOMETAL %d x %dx%d, best of 4: one iteration CPU %.1f ms, Metal %.1f ms | ten iterations CPU %.1f ms, Metal %.1f ms",
+                     count, d, d, try best(.cpu, iterations: 1), try best(.metal, iterations: 1), try best(.cpu, iterations: 10), try best(.metal, iterations: 10)))
+    }
+
+    /// How far the Float32 paths go from the Double path on the usual start (CuboKit#130): a probe with a hard aperture on an object of
+    /// ones, whose far field outside the aperture is rounding noise, so its phase there differs from path to path. No tolerance holds
+    /// here; the numbers in `docs/parity.md` come from this. 64 whole-pixel positions of a weak phase object on 64 x 64 pixels.
+    @Test func floatPathsOnAnObjectOfOnes() throws {
+        let d = 64, n = d * d, size = 128
+        let probe = try PtychographyProbe.build(rows: d, columns: d, rowSampling: 0.4, columnSampling: 0.4, wavelength: 0.0197, cutoff: 0.02, rolloff: 0,
+                                                defocus: 200)
+        func object(_ phase: (Int, Int) -> Double) throws -> PtychographyArray {
+            let phases = (0..<size * size).map { phase($0 / size, $0 % size) }
+            return try PtychographyArray(rows: size, columns: size, real: phases.map { cos($0) }, imaginary: phases.map { sin($0) })
+        }
+        let truth = try object { r, c in
+            let wave: Double = sin(Double(r) / 3) * cos(Double(c) / 4), diagonal: Double = sin(Double(r + 2 * c) / 5)
+            return 0.3 * wave + 0.2 * diagonal
+        }
+        let ones = try object { _, _ in 0 }
+        let positions = (0..<64).map { (place: Int) -> PtychographyPosition in
+            let row: Int = 36 + 8 * (place / 8), column: Int = 36 + 8 * (place % 8)
+            return PtychographyPosition(row: Double(row), column: Double(column))
+        }
+        let fft = FFT2D(rows: d, columns: d)
+        var amplitudes = [Double]()
+        for p in positions {
+            var re = [Double](repeating: 0, count: n), im = re
+            for r in 0..<d { for c in 0..<d {
+                let j = (Int(p.row) + (r < d / 2 ? r : r - d)) * size + Int(p.column) + (c < d / 2 ? c : c - d), k = r * d + c
+                re[k] = probe.real[k] * truth.real[j] - probe.imaginary[k] * truth.imaginary[j]
+                im[k] = probe.real[k] * truth.imaginary[j] + probe.imaginary[k] * truth.real[j]
+            } }
+            fft.transform(&re, &im, inverse: false)
+            amplitudes += zip(re, im).map { ($0 * $0 + $1 * $1).squareRoot() }
+        }
+        let floats = amplitudes.map { Float($0) }
+        func gap(_ a: [Double], _ b: [Double]) -> Double { zip(a, b).map { abs($0 - $1) }.max()! }
+        for iterations in [1, 5, 20] {
+            let double = try SingleslicePtychography.reconstruct(amplitudes: amplitudes, positions: positions, object: ones, probe: probe, iterations: iterations)
+            var line = String(format: "PTYCHOFLAT %d iterations: error Double %.5f", iterations, double.errors.last!)
+            for path in GraphPath.runs ? [ComputePath.cpu, .metal] : [.cpu] {
+                let single = try SingleslicePtychography.reconstructSingle(amplitudes: floats, positions: positions, object: ones, probe: probe,
+                                                                           iterations: iterations, path: path)
+                line += String(format: " | \(path) error %.5f, largest gap object %.1e, probe %.1e", single.errors.last!,
+                               max(gap(double.object.real, single.object.real), gap(double.object.imaginary, single.object.imaginary)),
+                               max(gap(double.probe.real, single.probe.real), gap(double.probe.imaginary, single.probe.imaginary)))
+            }
+            print(line)
+        }
     }
 
     /// The amplitudes in one Double array, held as Float32, and made again in every iteration (CuboKit#101): the pass that makes them

@@ -1,6 +1,7 @@
-# CPU single-slice ptychography
+# Single-slice ptychography
 
-Public Sendable numerical values only; no app types, settings, provenance, UI or Metal. Every `reconstruct` and the preparation
+Public Sendable numerical values only; no app types, settings, provenance or UI. Everything runs on the CPU;
+`reconstructSingle` also takes `path: .metal` (tested on a Mac; refused in the iPad Simulator, never run on a real iPad). Every `reconstruct` and the preparation
 (`amplitudes`, `prepare`) take `isCancelled:` and `progress:`.
 
 `PtychographyProbe.build` supports defocus, two-fold astigmatism and C30

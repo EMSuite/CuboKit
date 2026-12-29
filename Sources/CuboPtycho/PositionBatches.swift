@@ -129,6 +129,24 @@ func nearestPixel(_ p: PtychographyPosition) -> (row: Int, column: Int, rowFract
     return (r, c, p.row - Double(r), p.column - Double(c))
 }
 
+/// A complex grid for every slot of a batch: slots `stride` elements apart, the pixels of a grid `step` apart (2 when real and
+/// imaginary parts alternate, as on the GPU).
+struct SlotFields<Element: Sendable>: @unchecked Sendable {
+    let re: UnsafePointer<Element>, im: UnsafePointer<Element>, stride: Int, step: Int
+    /// The first pixel of row `r` of a slot's grid.
+    @inline(__always) func row(_ slot: Int, _ r: Int, _ columns: Int) -> (UnsafePointer<Element>, UnsafePointer<Element>) {
+        let base = slot * stride + r * columns * step
+        return (re + base, im + base)
+    }
+}
+
+extension SlotFields where Element: BinaryFloatingPoint {
+    /// The grids of `count` pixels in two buffers made for a batch.
+    init(_ re: OwnedBuffer<Element>, _ im: OwnedBuffer<Element>, count: Int) {
+        self.init(re: UnsafePointer(re.pointer), im: UnsafePointer(im.pointer), stride: PositionBatches.stride(count), step: 1)
+    }
+}
+
 /// The sums of the object update (gradient, probe intensity) and of the probe update (gradient, object intensity).
 struct UpdateSums<Element: BinaryFloatingPoint & Sendable>: Sendable {
     let objectRe: OwnedBuffer<Element>, objectIm: OwnedBuffer<Element>, probeIntensity: OwnedBuffer<Element>
@@ -152,20 +170,18 @@ extension UpdateSums {
     /// patch `o`, `conj(s) f` and `|s|^2` to the object's sums, `conj(o) f` and `|o|^2` to the probe's.
     func add(slots: Int, part: Int, of parts: (object: Int, probe: Int), patches: PatchIndices,
              object: (re: OwnedBuffer<Element>, im: OwnedBuffer<Element>),
-             shifted: (re: OwnedBuffer<Element>, im: OwnedBuffer<Element>),
-             difference: (re: OwnedBuffer<Element>, im: OwnedBuffer<Element>)) {
-        let rows = patches.rows, columns = patches.columns, stride = PositionBatches.stride(rows * columns), objectColumns = patches.objectColumns
+             shifted: SlotFields<Element>, difference: SlotFields<Element>) {
+        let rows = patches.rows, columns = patches.columns, objectColumns = patches.objectColumns
         if part < parts.object {
             let strip = PositionBatches.rows(part, of: parts.object, length: patches.objectRows)
             for slot in 0..<slots {
                 let rowOf = patches.rowPointer(slot: slot), columnOf = patches.columnPointer(slot: slot)
                 for r in 0..<rows where strip.contains(rowOf[r]) {
-                    let base = slot * stride + r * columns, rowStart = rowOf[r] * objectColumns
-                    let sr = shifted.re.pointer + base, si = shifted.im.pointer + base
-                    let fr = difference.re.pointer + base, fi = difference.im.pointer + base
+                    let rowStart = rowOf[r] * objectColumns
+                    let (sr, si) = shifted.row(slot, r, columns), (fr, fi) = difference.row(slot, r, columns), step = difference.step
                     let gr = objectRe.pointer + rowStart, gi = objectIm.pointer + rowStart, w = probeIntensity.pointer + rowStart
                     for c in 0..<columns {
-                        let j = columnOf[c], s0 = sr[c], s1 = si[c], f0 = fr[c], f1 = fi[c]
+                        let j = columnOf[c], k = c * step, s0 = sr[k], s1 = si[k], f0 = fr[k], f1 = fi[k]
                         gr[j] += s0 * f0 + s1 * f1; gi[j] += s0 * f1 - s1 * f0
                         w[j] += s0 * s0 + s1 * s1
                     }
@@ -176,13 +192,13 @@ extension UpdateSums {
             for slot in 0..<slots {
                 let rowOf = patches.rowPointer(slot: slot), columnOf = patches.columnPointer(slot: slot)
                 for r in strip {
-                    let base = slot * stride + r * columns, rowStart = rowOf[r] * objectColumns
-                    let fr = difference.re.pointer + base, fi = difference.im.pointer + base
+                    let rowStart = rowOf[r] * objectColumns
+                    let (fr, fi) = difference.row(slot, r, columns), step = difference.step
                     let or = object.re.pointer + rowStart, oi = object.im.pointer + rowStart
                     let gr = probeRe.pointer + r * columns, gi = probeIm.pointer + r * columns
                     let w = objectIntensity.pointer + r * columns
                     for c in 0..<columns {
-                        let j = columnOf[c], o0 = or[j], o1 = oi[j], f0 = fr[c], f1 = fi[c]
+                        let j = columnOf[c], k = c * step, o0 = or[j], o1 = oi[j], f0 = fr[k], f1 = fi[k]
                         gr[c] += o0 * f0 + o1 * f1; gi[c] += o0 * f1 - o1 * f0
                         w[c] += o0 * o0 + o1 * o1
                     }

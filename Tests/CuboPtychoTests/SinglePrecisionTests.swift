@@ -4,13 +4,20 @@ import CuboPtycho
 
 /// 0.7.0: the Float32 single-slice engine against the Double engine, on amplitudes that come from a known object (a smooth
 /// phase object read through a Gaussian probe, naive DFT), so the data is consistent and the iteration is well conditioned.
-/// Tolerances (float32, measured 2.9e-5 object / 1.5e-6 probe after 3 iterations on a unit-modulus object): object 1e-4
-/// absolute, probe 1e-5 absolute, error history 1e-5 relative.
+/// Tolerances (Float32): object 1e-4 absolute, probe 1e-5 of its largest value, error history 1e-5 relative. Measured on this scene after 3
+/// iterations (Linux): object 1.5e-7, probe 1.0e-7 of its largest value.
 @Suite struct SinglePrecisionTests {
     static let d = 32, objectSize = 80, count = 36
 
     struct Scene {
         let amplitudes: [Double], positions: [PtychographyPosition], object: PtychographyArray, probe: PtychographyArray
+
+        /// The same scene with every amplitude, and with it the probe, `factor` times as large.
+        func brighter(by factor: Double) throws -> Scene {
+            try Scene(amplitudes: amplitudes.map { $0 * factor }, positions: positions, object: object,
+                      probe: PtychographyArray(rows: probe.rows, columns: probe.columns, real: probe.real.map { $0 * factor },
+                                               imaginary: probe.imaginary.map { $0 * factor }))
+        }
     }
 
     static func scene() throws -> Scene {
@@ -28,7 +35,10 @@ import CuboPtycho
         } }
         var positions = [PtychographyPosition]()
         for i in 0..<count { positions.append(PtychographyPosition(row: Double(20 + (i / 6) * 8), column: Double(20 + (i % 6) * 8))) }
-        let twiddle = (0..<d).map { k in (cos(-2 * Double.pi * Double(k) / Double(d)), sin(-2 * Double.pi * Double(k) / Double(d))) }
+        let twiddle = (0..<d).map { k -> (Double, Double) in
+            let angle: Double = -2 * Double.pi * Double(k) / Double(d)
+            return (cos(angle), sin(angle))
+        }
         var amplitudes = [Double](repeating: 0, count: count * d * d)
         for p in 0..<count {
             var re = [Double](repeating: 0, count: d * d), im = re
@@ -55,20 +65,40 @@ import CuboPtycho
                          probe: PtychographyArray(rows: d, columns: d, real: probeRe, imaginary: [Double](repeating: 0, count: d * d)))
     }
 
+    /// A Float32 result against the Double path's: object 1e-4 absolute, probe 1e-5 of its largest value, the error history relative.
+    static func expectAgreement(_ reference: SingleslicePtychography.Result, _ single: SingleslicePtychography.Result, errors: Double,
+                                _ comment: Comment? = nil, sourceLocation: SourceLocation = #_sourceLocation) {
+        func gap(_ a: [Double], _ b: [Double]) -> Double {      // a NaN must fail, max() would skip it
+            a.count == b.count && b.allSatisfy(\.isFinite) ? zip(a, b).map { abs($0 - $1) }.max()! : .infinity
+        }
+        #expect(gap(reference.object.real, single.object.real) <= 1e-4, comment, sourceLocation: sourceLocation)
+        #expect(gap(reference.object.imaginary, single.object.imaginary) <= 1e-4, comment, sourceLocation: sourceLocation)
+        let peak = zip(reference.probe.real, reference.probe.imaginary).map { hypot($0, $1) }.max()!
+        #expect(gap(reference.probe.real, single.probe.real) <= 1e-5 * peak, comment, sourceLocation: sourceLocation)
+        #expect(gap(reference.probe.imaginary, single.probe.imaginary) <= 1e-5 * peak, comment, sourceLocation: sourceLocation)
+        #expect(reference.errors.count == single.errors.count, comment, sourceLocation: sourceLocation)
+        for (a, b) in zip(reference.errors, single.errors) { #expect(abs(a - b) <= errors * abs(a), comment, sourceLocation: sourceLocation) }
+    }
+
     @Test func singleAgreesWithDouble() throws {
         let s = try Self.scene()
         let reference = try SingleslicePtychography.reconstruct(amplitudes: s.amplitudes, positions: s.positions, object: s.object,
                                                                 probe: s.probe, iterations: 3)
         let single = try SingleslicePtychography.reconstruct(amplitudes: s.amplitudes, positions: s.positions, object: s.object,
                                                              probe: s.probe, iterations: 3, precision: .single)
-        func worst(_ a: [Double], _ b: [Double]) -> Double { zip(a, b).map { abs($0 - $1) }.max()! }
-        #expect(worst(reference.object.real, single.object.real) <= 1e-4)
-        #expect(worst(reference.object.imaginary, single.object.imaginary) <= 1e-4)
-        #expect(worst(reference.probe.real, single.probe.real) <= 1e-5)
-        #expect(worst(reference.probe.imaginary, single.probe.imaginary) <= 1e-5)
-        for (a, b) in zip(reference.errors, single.errors) { #expect(abs(a - b) <= 1e-5 * abs(a)) }
+        Self.expectAgreement(reference, single, errors: 1e-5)
         #expect(single.errors[2] < single.errors[0])      // it converges
         #expect(single.positions.count == s.positions.count)
+    }
+
+    /// The more counts, the larger the probe (its peak is 1.2, 123 and 12267 here). Its tolerance grows with it, the object's does not.
+    @Test(arguments: [10.0, 1000, 100_000]) func brightPatterns(factor: Double) throws {
+        let s = try Self.scene().brighter(by: factor)
+        let reference = try SingleslicePtychography.reconstruct(amplitudes: s.amplitudes, positions: s.positions, object: s.object,
+                                                                probe: s.probe, iterations: 3)
+        let single = try SingleslicePtychography.reconstruct(amplitudes: s.amplitudes, positions: s.positions, object: s.object,
+                                                             probe: s.probe, iterations: 3, precision: .single)
+        Self.expectAgreement(reference, single, errors: 1e-5)
     }
 
     @Test func singleHonoursTheOptions() throws {
@@ -79,8 +109,7 @@ import CuboPtycho
         let b = try SingleslicePtychography.reconstructSingle(amplitudes: s.amplitudes.map { Float($0) }, positions: s.positions,
                                                               object: s.object, probe: s.probe, iterations: 2, purePhaseObject: true,
                                                               fixProbeCenterOfMass: true, constrainProbeAmplitude: true)
-        #expect(zip(a.object.real, b.object.real).map { abs($0 - $1) }.max()! <= 1e-4)
-        #expect(zip(a.probe.imaginary, b.probe.imaginary).map { abs($0 - $1) }.max()! <= 1e-4)
+        Self.expectAgreement(a, b, errors: 1e-4)
         // pure phase: unit modulus
         let modulus = zip(b.object.real, b.object.imaginary).map { ($0 * $0 + $1 * $1).squareRoot() }
         #expect(modulus.allSatisfy { abs($0 - 1) < 1e-5 })
@@ -120,7 +149,7 @@ import CuboPtycho
 /// Fractional positions on a non-square detector (32 x 48, both lengths vDSP takes): a swapped row/column ramp or a transposed
 /// layout error shows here and not on the square, integer-position scene. The amplitudes are the forward model of a known object
 /// (naive separable DFT, the probe shifted by the Fourier ramp), so the iteration is well conditioned; the single path must agree
-/// with the Double path (object 1e-4, probe 1e-5, errors 1e-4 relative).
+/// with the Double path (object 1e-4, probe 1e-5 of its largest value, errors 1e-4 relative).
 @Suite struct SinglePrecisionNonSquareTests {
     /// Naive 2-D DFT, `e^{-+2 pi i ...}`, unnormalised both ways (the caller divides for the inverse).
     static func dft(_ re: [Double], _ im: [Double], rows: Int, columns: Int, sign: Double) -> ([Double], [Double]) {
@@ -158,6 +187,17 @@ import CuboPtycho
 
     /// The single path against the Double path on a `rows x columns` detector over a `size x size` object.
     static func agreesWithDouble(rows: Int, columns: Int, size: Int) throws {
+        let s = try scene(rows: rows, columns: columns, size: size)
+        let reference = try SingleslicePtychography.reconstruct(amplitudes: s.amplitudes, positions: s.positions, object: s.object, probe: s.probe,
+                                                                iterations: 3)
+        let single = try SingleslicePtychography.reconstruct(amplitudes: s.amplitudes, positions: s.positions, object: s.object, probe: s.probe,
+                                                             iterations: 3, precision: .single)
+        SinglePrecisionTests.expectAgreement(reference, single, errors: 1e-4)
+        #expect(reference.errors[2] < reference.errors[0])
+    }
+
+    /// Twelve fractional positions of a probe with a phase, on a known object.
+    static func scene(rows: Int, columns: Int, size: Int) throws -> SinglePrecisionTests.Scene {
         let n = rows * columns
         var probeRe = [Double](repeating: 0, count: n), probeIm = probeRe
         for r in 0..<rows { for c in 0..<columns {
@@ -197,15 +237,6 @@ import CuboPtycho
             let (fr, fi) = Self.dft(exitRe, exitIm, rows: rows, columns: columns, sign: -1)
             for k in 0..<n { amplitudes[p * n + k] = (fr[k] * fr[k] + fi[k] * fi[k]).squareRoot() }
         }
-        let reference = try SingleslicePtychography.reconstruct(amplitudes: amplitudes, positions: positions, object: start, probe: probe, iterations: 3)
-        let single = try SingleslicePtychography.reconstruct(amplitudes: amplitudes, positions: positions, object: start, probe: probe,
-                                                             iterations: 3, precision: .single)
-        func gap(_ a: [Double], _ b: [Double]) -> Double { zip(a, b).map { abs($0 - $1) }.max()! }
-        #expect(gap(reference.object.real, single.object.real) <= 1e-4)
-        #expect(gap(reference.object.imaginary, single.object.imaginary) <= 1e-4)
-        #expect(gap(reference.probe.real, single.probe.real) <= 1e-5)
-        #expect(gap(reference.probe.imaginary, single.probe.imaginary) <= 1e-5)
-        for (a, b) in zip(reference.errors, single.errors) { #expect(abs(a - b) <= 1e-4 * abs(a)) }
-        #expect(reference.errors[2] < reference.errors[0])
+        return SinglePrecisionTests.Scene(amplitudes: amplitudes, positions: positions, object: start, probe: probe)
     }
 }

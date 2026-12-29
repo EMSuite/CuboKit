@@ -1,6 +1,6 @@
 # Scope
 
-The module builds corner-centered, unit-norm probes and performs CPU single-slice,
+The module builds corner-centered, unit-norm probes and performs single-slice,
 complex-object, full-batch gradient descent from preprocessed diffraction amplitudes.
 All public inputs and outputs are Sendable values. See ``PtychographyProbe`` and
 ``SingleslicePtychography``. Probe sampling and wavelength use Å; angles use radians.
@@ -36,6 +36,6 @@ This fixture uses a nonuniform initial object. Agreement is not microscope valid
 starting states) and `MultislicePtychography` (a stack of slices with Fresnel propagators) follow the same
 conventions and tolerance. `PtychographyPreparation` builds the amplitudes, scan positions, object canvas and
 starting probe from a `CubeSource`, with py4DSTEM's conventions by default and the app's as named options. Only the Float32
-single-slice engine takes amplitudes that do not fit in memory (``PtychographyAmplitudeStream``).
+single-slice engine takes amplitudes that do not fit in memory (``PtychographyAmplitudeStream``) and runs on the GPU (`path: .metal`).
 The Fourier-amplitude and aberration-fitting constraints, position refinement of the mixed-state and multislice engines, the projection schemes,
-batching and acceleration remain future work (`docs/ptycho.md`). Parallax is outside this API.
+batching and accelerated descent remain future work (`docs/ptycho.md`). Parallax is outside this API.

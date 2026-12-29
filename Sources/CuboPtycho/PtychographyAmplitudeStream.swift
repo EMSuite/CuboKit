@@ -7,9 +7,9 @@ import Foundation
 ///
 /// A streamed reconstruction reads the cube once per iteration, so its time follows the file. Its memory follows the tile and not the
 /// whole scan: a tile of the cube and one of amplitudes, both Float32 and at least one scan row whatever the byte limit, two
-/// batches of at most 256 MB each (the engine's and the one that makes the amplitudes) and the object. A held stream lets go of the cube; a streamed one keeps its source, which must give the
-/// same values in every pass, because the mean intensities are those of the first. A read that fails ends the reconstruction with
-/// its error. The values are those of ``PtychographyAmplitudes`` rounded to Float32.
+/// batches of at most 256 MB each (the engine's and the one that makes the amplitudes) and the object. A held stream lets go of the
+/// cube; a streamed one keeps its source, which must give the same values in every pass, because the mean intensities are those of the
+/// first. A read that fails ends the reconstruction with its error. The values are those of ``PtychographyAmplitudes`` rounded to Float32.
 public struct PtychographyAmplitudeStream: Sendable {
     /// Number of scan positions and detector shape.
     public let positionCount: Int, detectorRows: Int, detectorColumns: Int
@@ -49,6 +49,14 @@ public struct PtychographyAmplitudeStream: Sendable {
         positionCount = count; detectorRows = pass.rows; detectorColumns = pass.columns
         meanIntensity = sums.total / Double(count); clippedMeanIntensity = sums.clipped / Double(count); energy = sums.energy
         storage = if let stack { .held(stack) } else { .streamed(pass) }
+    }
+
+    /// The most positions ``forEachTile(_:)`` hands over at once.
+    var largestTile: Int {
+        switch storage {
+        case .held: positionCount
+        case .streamed(let pass): pass.scanColumns * (pass.ranges.map(\.count).max() ?? 0)
+        }
     }
 
     /// Calls `body` with consecutive positions and their amplitudes, in scan order.
